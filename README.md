@@ -102,3 +102,22 @@ Hard-coded risk limits check every proposal, and by default each trade waits for
 3. Turn on **Trading on**, save, and click **Run AI now** during market hours. Suggested trades appear under **Awaiting your approval**.
 
 Source code, risk rules and docs: https://github.com/Urmomnumber1/umbrel-apps/tree/main/stocks-ai
+
+---
+
+# SourTube Server
+
+The part of SourTube that runs on your Umbrel. SourTube is an app for watching YouTube and Shorts without ads;
+the server fetches the videos and streams them straight to the SourTube app on your computer, phone, tablet or TV.
+Nothing is downloaded or stored.
+
+## Setup
+1. Install **SourTube Server** from this store. It listens on port `3418`, behind your Umbrel login.
+2. Install the SourTube app on your devices (Windows, Mac, Linux, iPhone, iPad, Android, Android TV, Fire TV) and
+   enter this Umbrel's address, for example `umbrel.local:3418`. Or open that address in any browser.
+3. To get your own feed, subscriptions and playlists, sign in under **Settings** by pasting the cookies of a browser
+   session that is signed in to YouTube.
+
+Using an unofficial player is against YouTube's terms of service. Not affiliated with YouTube or Google.
+
+Source code, the apps and docs: https://github.com/Urmomnumber1/umbrel-apps/tree/main/sourtube
