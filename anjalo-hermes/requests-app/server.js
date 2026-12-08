@@ -5262,6 +5262,7 @@ async function testLogRoute(req, res, p, get, post, url) {
 }
 
 let androidApk = null; // newest Android release, looked up at most every 30 minutes
+let iphoneIpa = null; // (3.17.3) newest iPhone app (an .ipa for SideStore / AltStore), the same way
 const ONLINE_MS = 45000;
 const cleanColor = (v) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null);
 const cleanSongs = (list, n) => (Array.isArray(list) ? list : []).map(groupSong).filter(Boolean).slice(0, n);
@@ -7089,6 +7090,32 @@ http.createServer(async (req, res) => {
     } catch {
       return send(res, 502, { error: "GitHub didn't answer, try again in a minute" });
     }
+  }
+  if (get && p === "/api/iphone.ipa") { // (3.17.3) the newest Sour Player for iPhone (the ios-v... releases)
+    if (!iphoneIpa || Date.now() - iphoneIpa.at > 30 * 60 * 1000) {
+      try {
+        // (100: iPhone builds come less often than the others, so the newest can be further down the list)
+        const r = await fetch(`${RELEASES_URL}?per_page=100`, { signal: AbortSignal.timeout(15000), headers: { "user-agent": "hermes-music" } });
+        if (!r.ok) throw new Error(`GitHub: HTTP ${r.status}`);
+        const list = await r.json();
+        const ipaOf = (rel) => (rel.assets || []).find((a) => /^Sour-Player-[\d.]+\.ipa$/.test(a.name));
+        const parts = (rel) => String(rel.tag_name).slice(5).split(".").map((n) => Number(n) || 0);
+        const newer = (a, b) => {
+          const x = parts(a), y = parts(b);
+          for (let i = 0; i < Math.max(x.length, y.length); i++) if ((y[i] || 0) !== (x[i] || 0)) return (y[i] || 0) - (x[i] || 0);
+          return new Date(b.published_at) - new Date(a.published_at);
+        };
+        const best = (Array.isArray(list) ? list : []).filter((rel) => /^ios-v\d/.test(String(rel.tag_name)) && !rel.draft && ipaOf(rel)).sort(newer)[0];
+        if (best) iphoneIpa = { at: Date.now(), size: ipaOf(best).size, url: ipaOf(best).browser_download_url, version: best.tag_name.slice(5) };
+      } catch {
+        // (the last answer that worked is still good)
+        if (!iphoneIpa) return send(res, 502, { error: "GitHub didn't answer, try again in a minute" });
+      }
+    }
+    if (!iphoneIpa) return send(res, 404, { error: "no iPhone version yet" });
+    if (url.searchParams.get("info")) return send(res, 200, { size: iphoneIpa.size, url: iphoneIpa.url, version: iphoneIpa.version });
+    res.writeHead(302, { location: iphoneIpa.url });
+    return res.end();
   }
   if (get && /^\/listen\/[\w-]+$/.test(p)) { // Discord's "Listen along" button: opens Sour Player on this computer
     const id = p.split("/")[2];
