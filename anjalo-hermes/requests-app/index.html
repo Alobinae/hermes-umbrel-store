@@ -154,7 +154,7 @@ input[type=checkbox]{accent-color:var(--acc);width:16px;height:16px}
             <div id="sess">Session: -</div>
           </div>
           <div class="rt">
-            <h2>Hermes Music v3.17.1</h2>
+            <h2>Hermes Music v3.17.2</h2>
             <div class="sec"><span class="k">&#9662; Queue</span><br><span class="d" id="w-queue">-</span></div>
             <div class="sec"><span class="k">&#9662; Workers</span><br><span id="w-worker" class="d">-</span></div>
             <div class="sec"><span class="k">&#9662; Library</span><br><span class="d" id="w-lib">-</span></div>
@@ -262,6 +262,7 @@ input[type=checkbox]{accent-color:var(--acc);width:16px;height:16px}
             <ol>
               <li>In Spotify, tap <b>Share &rarr; Copy link</b> on a song, album, playlist or artist.</li>
               <li>Paste the link into the box and press Enter. No Spotify account needed.</li>
+              <li>A playlist with more than 100 songs: Spotify shows apps only its first 100. In the Spotify app on a computer open the playlist, click one of its songs, press <b>Ctrl+A</b>, then <b>Ctrl+C</b>, and paste into the box: all of its songs are requested in one go (up to 2,000).</li>
             </ol>
             <div class="shot">
               <div class="ln echo"><span>https://open.spotify.com/playlist/37i9dQZF1DX...</span></div>
@@ -626,6 +627,7 @@ const HELP = [
   "/karaoke SONG    download the instrumental, to sing along in Sour Player's Stage, e.g. /karaoke toby fox hotel",
   '/yes  /no        answer "Is this the song?" for the newest question (or use its buttons)',
   "spotify link     paste a Spotify song, album, playlist or artist link",
+  "spotify songs    a playlist with more than 100 songs: in the Spotify app on a computer click a song, press Ctrl+A, Ctrl+C, and paste here",
   "youtube link     paste a YouTube or YouTube Music playlist link to download every song in it",
   "profile link     paste a Spotify profile or YouTube channel link: all its public playlists get requested",
   "/fix-all         fix every song with missing or junk tags (Untitled, Unknown Artist...) or no cover",
@@ -666,6 +668,23 @@ async function duplicate(args) {
     push("ok", "nothing changed yet. To remove them type: /duplicate confirm" + (cfg && cfg.hasPin ? " YOURPIN" : ""));
   } catch (e) { push("err", e.message); }
 }
+// (3.17.2) a pasted block of Spotify song links (Spotify on a computer: select the songs, Ctrl+C): one request
+// for all of them, before the box cuts the paste to 200 characters
+$("q").addEventListener("paste", async (e) => {
+  const text = ((e.clipboardData || window.clipboardData) && (e.clipboardData || window.clipboardData).getData("text")) || "";
+  const ids = [...new Set([...text.matchAll(/(?:open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/|spotify:track:)([A-Za-z0-9]{22})/gi)].map((m) => m[1]))], n = ids.length;
+  if (n < 2) return;
+  e.preventDefault();
+  push("echo", n + " Spotify songs pasted");
+  firstRender = true; render();
+  // (only the songs' ids travel: a very long paste was more than the server reads, and ended as "Failed to fetch")
+  if (n > 2000) push("err", "that's " + n + " songs - the most in one request is 2000. Paste them in parts (in Spotify: click a song, Shift+click one further down, Ctrl+C), or use Request music in Sour Player, which sends a long list in parts");
+  else {
+    try { const r = await api("api/requests/list", { method: "POST", body: JSON.stringify({ ids }) }); push("ok", "queued " + r.queued + " songs as one request"); }
+    catch (err) { push("err", err.message); }
+  }
+  firstRender = true; render(); load();
+});
 $("f").onsubmit = async (e) => {
   e.preventDefault();
   const v = $("q").value.trim(); if (!v) return;

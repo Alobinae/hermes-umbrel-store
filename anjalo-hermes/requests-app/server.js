@@ -179,7 +179,7 @@ const botNote = (msg) => (BOT_CHECK.test(String(msg)) ? "YouTube asked this serv
 // ---------- helpers ----------
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ready = () => fs.existsSync(READY);
-const newId = (() => { let n = 0; return () => Date.now().toString(36) + (n++ % 1296).toString(36).padStart(2, "0"); })();
+const newId = (() => { let n = 0; return () => Date.now().toString(36) + (n++ % 46656).toString(36).padStart(3, "0"); })(); // (3.17.2: three digits, a pasted list makes up to 2,000 at once)
 
 function run(cmd, args, { input, env, timeout = 10 * 60 * 1000 } = {}) {
   return new Promise((resolve) => {
@@ -786,7 +786,7 @@ function botFromYouTube(link, kind, title, who) {
       Object.assign(it, { file, title: name || clean1(t, 200) || "Untitled", artist: artist || clean1(up, 200), status: "ready",
         duration: await botDuration(path.join(BOT_FILES, file)) || Math.round(Number(dur) || 0) });
     } catch (e) {
-      Object.assign(it, { status: "failed", note: e.message, title: it.title === "Downloading..." ? String(link).slice(0, 80) : it.title });
+      Object.assign(it, { status: "failed", note: e.slow ? spotifyWaitNote().replace("carrying on", "try again") : e.message, title: it.title === "Downloading..." ? String(link).slice(0, 80) : it.title });
     }
     saveBotLib();
   })();
@@ -1697,17 +1697,61 @@ async function deezerArtist(item, id, name) {
 
 // ---------- Spotify links (no account: the public embed pages list the tracks) ----------
 const SPOTIFY_LINK = /(?:open\.spotify\.com\/(?:intl-[a-z-]+\/)?(?:embed\/)?|spotify:)(track|album|playlist|artist)[/:]([A-Za-z0-9]{22})/i;
+// (tests point this at a stand-in)
+const SPOTIFY_PAGES = process.env.SPOTIFY_PAGES_URL || "https://open.spotify.com";
+const spPause = { n: 0, fails: 0, why: "" }; // pauses in a row; page reads in a row that got no answer; why its pages wait
+const spotifyPaused = () => Object.assign(new Error("Spotify asked for a pause"), { slow: true });
 async function spotifyEmbed(kind, id) {
-  const res = await fetch(`https://open.spotify.com/embed/${kind}/${id}`, {
+  if (spotifySlow()) throw spotifyPaused(); // (3.17.2) nothing asks Spotify's pages for anything while it wants a pause
+  const res = await fetch(`${SPOTIFY_PAGES}/embed/${kind}/${id}`, {
     headers: { "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36" },
     signal: AbortSignal.timeout(20000),
   });
+  if (res.status === 429) { // (3.17.2) Spotify asks for a pause: whatever still needs one of its pages waits, nothing fails
+    // as long as it says (20 seconds to 30 minutes); when it doesn't say: 2 minutes, then longer each time in a row
+    if (!spotifySlow()) { // (the answers of one burst - four album pages at once - start one pause, not four)
+      const wait = Math.min(Math.max(Number(res.headers.get("retry-after")) || 120 * 2 ** Math.min(spPause.n, 4), 20), 1800);
+      spPause.n++; spPause.why = "";
+      slowDown("Spotify pages", wait);
+      setTimeout(() => wake(), wait * 1000 + 500);
+    }
+    throw spotifyPaused();
+  }
+  spPause.n = 0;
+  if (res.status < 500) spPause.fails = 0; // it answered (even with "no such page")
   if (!res.ok) throw new Error(`Spotify returned HTTP ${res.status}${res.status === 404 ? " (link not found or private)" : ""}`);
   const m = (await res.text()).match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
   const entity = m && JSON.parse(m[1])?.props?.pageProps?.state?.data?.entity;
   if (!entity) throw new Error("couldn't read that Spotify page (Spotify may have changed it)");
   return entity;
 }
+const spotifySlow = () => paceOf("Spotify pages").until > Date.now();
+// (3.17.2) back in the line until the pause is over: a list says so on its own row, a single request on itself
+const spotifyWaitNote = () => `${spPause.why || "Spotify asked for a pause"}: carrying on in about ${Math.max(1, Math.round((paceOf("Spotify pages").until - Date.now()) / 60000))} min`;
+// what can't go on while Spotify's pages wait: a request that still has to read one (a version asked for with a
+// Spotify song link reads it as its first step)
+const needsSpotify = (i) => !!(i.spotifyId && !i.meta) || (i.type === "version" && SPOTIFY_LINK.test(i.query || ""));
+function spotifyWait(item) {
+  const root = item.parent && items.find((i) => i.id === (item.root || item.parent));
+  if (root) root.note = spotifyWaitNote();
+  return { status: "pending", note: root ? undefined : spotifyWaitNote() };
+}
+// (3.17.2) how many songs a playlist really has. Its plain public page says so to anything that is not a
+// browser (a browser gets an empty app page). 0: unknown.
+async function spotifyPlaylistTotal(id) {
+  if (spotifySlow()) return 0;
+  try {
+    const res = await fetch(`${SPOTIFY_PAGES}/playlist/${id}`, {
+      headers: { "user-agent": `HermesMusic/${process.env.HM_VERSION || "3"}` }, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return 0;
+    const m = (await res.text()).match(/<meta[^>]+(?:name|property)="music:song_count"[^>]+content="(\d+)"/i);
+    return m ? Number(m[1]) : 0;
+  } catch { return 0; }
+}
+// (3.17.2) the song links in a pasted block: Spotify's desktop app copies the selected songs as one link a line
+const SPOTIFY_TRACKS = /(?:open\.spotify\.com\/(?:intl-[a-z-]+\/)?(?:embed\/)?track\/|spotify:track:)([A-Za-z0-9]{22})/gi;
+const spotifyTrackIds = (text) => [...new Set([...String(text || "").matchAll(SPOTIFY_TRACKS)].map((m) => m[1]))];
+const SPOTIFY_PASTE = "to get them all, open the playlist in Spotify on a computer, click a song, press Ctrl+A, then Ctrl+C, and paste that into the request box";
 const spCover = (e) => (e.visualIdentity?.image || []).slice().sort((a, b) => (b.maxWidth || 0) - (a.maxWidth || 0))[0]?.url || "";
 const spUrl = (uri) => { const m = String(uri || "").match(/track:([A-Za-z0-9]{22})/); return m ? `https://open.spotify.com/track/${m[1]}` : ""; };
 // ---------- Spotify without keys: MusicBrainz (free, open) knows which Spotify album a release is, and
@@ -1949,17 +1993,48 @@ function soundtrackOf(entries, playlistTitle) {
 }
 async function expandPlaylist(item) {
   if (item.ytList) return expandYouTubePlaylist(item);
+  if (item.trackIds) { // (3.17.2) a pasted list of Spotify song links: one song per link, each read from its own public page
+    const ids = item.trackIds;
+    insertChildren(item, ids.map((id) => ({ type: "song", query: `https://open.spotify.com/track/${id}`, spotifyId: id })));
+    return { status: "working", title: item.query, listed: ids.length, total: ids.length, trackIds: undefined };
+  }
   const full = await spotifyPlaylistApi(item).catch((e) => ({ status: "failed", note: e.message }));
   if (full && full.status !== "failed") return full;
   const e = await spotifyEmbed("playlist", item.spotifyId);
   const tracks = (e.trackList || []).filter((t) => t.title && (t.entityType || "track") === "track");
   if (!tracks.length) return { status: "failed", note: full?.note || "playlist is empty or private" };
+  // (3.17.2) without keys Spotify shows apps the first 100 songs of a playlist and no more. How many it really
+  // has is on its plain page; both numbers stay on the request, so "first 100 of 968" is said and stays said.
+  const shown = (e.trackList || []).length;
+  const real = shown >= 100 ? await spotifyPlaylistTotal(item.spotifyId) : 0;
+  const cut = shown >= 100 && (!real || real > shown); // a playlist of exactly 100 songs is whole
+  const total = Math.max(real, tracks.length);
   insertChildren(item, tracks.map((t) => ({
     type: "song", query: `${t.subtitle} - ${t.title}`,
     meta: { title: t.title, artist: t.subtitle || "", seconds: Math.round((t.duration || 0) / 1000), spotifyUrl: spUrl(t.uri), lookup: true },
   })));
-  return { status: "working", title: e.name, artist: e.subtitle || "",
-    note: tracks.length >= 100 && !config.spotifyClientId ? "Spotify only shows the first 100 songs of a playlist - split a longer one into playlists of 100" : undefined };
+  return { status: "working", title: e.name, artist: e.subtitle || "", listed: tracks.length, total, cut: cut || undefined,
+    note: cut ? spotifyCutNote({ listed: tracks.length, total }) : undefined };
+}
+const spotifyCutNote = (p) => (p.total > p.listed ? `first ${p.listed} of ${p.total} songs: Spotify only shows apps the first 100 of a playlist - ${SPOTIFY_PASTE}`
+  : `Spotify only shows apps the first 100 songs of a playlist, and this one may have more - ${SPOTIFY_PASTE}`);
+// (3.17.2) many Spotify songs at once (a pasted block of song links, or their ids): ONE request with a song per link
+const LIST_MAX = 2000;
+function requestList(b) {
+  const all = Array.isArray(b.ids) ? [...new Set(b.ids.map(String).filter((x) => /^[A-Za-z0-9]{22}$/.test(x)))] : spotifyTrackIds(b.text || b.query);
+  if (all.length < 2) return { code: 400, body: { error: "paste at least two Spotify song links (in Spotify on a computer: select the songs, then Ctrl+C)" } };
+  if (all.length > LIST_MAX) return { code: 400, body: { error: `that's ${all.length} songs - the most at once is ${LIST_MAX}: paste the first ${LIST_MAX}, then the rest` } };
+  const listSig = crypto.createHash("sha1").update(all.join(",")).digest("hex").slice(0, 16);
+  if (items.some((i) => !i.parent && i.listSig === listSig && ["pending", "working", "approval"].includes(i.status)))
+    return { code: 409, body: { error: "that list is already on its way" } };
+  const name = clean1(String(b.name || "").trim(), 80) || `${all.length} songs from Spotify`;
+  const item = { id: newId(), type: "playlist", query: name, title: name, status: "pending", created: new Date().toISOString(), trackIds: all, listSig, listed: all.length, total: all.length };
+  if (config.approveBig) Object.assign(item, { status: "approval", note: "waiting for an admin to say yes (it's a big one)" });
+  if (b.by) item.askedBy = String(b.by).slice(0, 40);
+  if (typeof b.profile === "string" && profiles[b.profile]) { item.profile = b.profile; sourStat(b.profile, "requests", 1); }
+  items.push(item); save(); wake();
+  const { trackIds, ...shown } = item;
+  return { code: 201, body: { ...shown, queued: all.length } };
 }
 // ---- importing a profile: every public playlist of a Spotify user or a YouTube channel becomes a request
 const SPOTIFY_USER = /open\.spotify\.com\/(?:intl-[a-z-]+\/)?user\/([^/?#\s]+)/i;
@@ -2582,8 +2657,38 @@ function songDone(meta, skipped) {
 }
 async function processSong(item) {
   if (item.spotifyId && !item.meta) { // Spotify song link
-    const e = await spotifyEmbed("track", item.spotifyId);
-    item.meta = await enrich({ title: e.name, artist: (e.artists || []).map((a) => a.name).join(", "), seconds: Math.round((e.duration || 0) / 1000),
+    // (3.17.2) a pasted list reads up to 2,000 of these pages: never more than about three a second, and when
+    // Spotify asks for a pause the song goes back in the line (nextItem leaves it there until the pause is over)
+    if (spotifySlow()) return spotifyWait(item);
+    await paced("Spotify pages", 350, 120000);
+    let e;
+    try { e = await spotifyEmbed("track", item.spotifyId); } // (a pause that starts right now: processItem puts the song back)
+    catch (err) {
+      // A list's song whose page got no answer (the internet is down, a timeout, Spotify's own trouble) goes back
+      // in the line instead of failing: an outage used to fail the rest of a long list, three songs a second.
+      // Three reads in a row without an answer, and all of Spotify's pages wait a minute; a song fails after three
+      // such waits. Before a wait has begun a song is read again at once, twice at most (those reads are not
+      // counted as its tries: one song could use all three up within a second). "No such page" fails as before.
+      if (err.slow || !item.parent || /HTTP 4\d\d|couldn't read that Spotify page/.test(err.message)) throw err;
+      if (++spPause.fails < 3) {
+        if ((item.spQuick = (item.spQuick || 0) + 1) > 2) throw err;
+        return { status: "pending" };
+      }
+      if ((item.spTries = (item.spTries || 0) + 1) > 3) throw err;
+      const wait = (Number(process.env.HERMES_SP_RETRY_MS) || 60000) / 1000;
+      if (!spotifySlow()) { spPause.why = "Spotify didn't answer"; slowDown("Spotify pages", wait); setTimeout(() => wake(), wait * 1000 + 500); }
+      return spotifyWait(item);
+    }
+    const artist = (e.artists || []).map((a) => a.name).join(", ");
+    // the request now reads as the song, not as its link; the ban list ran on the link before the name was known
+    item.query = `${artist} - ${e.name}`.slice(0, 200);
+    const banned = banHit(item.query);
+    if (banned) return { status: "failed", artist, title: e.name, note: `"${banned}" is on the ban list (Config)` };
+    // a list's songs skip the album lookup when the library has that artist and title on any album (up to 2,000
+    // lookups saved); a single link goes on to the album-aware check, which lets a song through that the library
+    // only has on another album (a compilation)
+    if (item.parent && inLibrary(artist, e.name)) return { status: "done", artist, title: e.name, note: "already in the library" };
+    item.meta = await enrich({ title: e.name, artist, seconds: Math.round((e.duration || 0) / 1000),
       spotifyUrl: `https://open.spotify.com/track/${item.spotifyId}`, cover: spCover(e), date: (e.releaseDate?.isoString || "").slice(0, 4) });
   }
   if (item.meta?.lookup) item.meta = await enrich(item.meta); // playlist song: find its album
@@ -2929,7 +3034,11 @@ function rollup(id) {
   if (kids.some((k) => k.status === "pending" || k.status === "working")) return;
   const s = songStats(id);
   p.status = s.total && s.done ? "done" : "failed";
-  p.note = `${s.done - s.skipped} added${s.skipped ? `, ${s.skipped} already had` : ""}${s.failed ? `, ${s.failed} failed` : ""}`;
+  // (3.17.2) a request that brought nothing says so (it used to read "0 added, 100 already had" under a green "Added")
+  p.note = s.done && s.done === s.skipped && !s.failed ? `nothing new: you already have ${s.done === 1 ? "it" : `all ${s.done}`}`
+    : `${s.done - s.skipped} added${s.skipped ? `, ${s.skipped} already had` : ""}${s.failed ? `, ${s.failed} failed` : ""}`;
+  // ...and a playlist Spotify only showed part of keeps saying that, and how to get the rest
+  if (p.cut) p.note += ` - ${spotifyCutNote(p)}${s.done && s.done === s.skipped ? ". (Spotify lists a playlist in its own order and can take hours to show a change.)" : ""}`;
   if (p.parent) rollup(p.parent);
 }
 
@@ -2986,19 +3095,68 @@ const rootVotes = (i) => (items.find((r) => r.id === (i.root || i.id))?.votes ||
 // and AI work too when no AI is set up.
 function nextItem(w) {
   const ai = aiUsable(), fastOn = (config.fastWorkers ?? 3) > 0;
-  const mine = (i) => i.status === "pending" && (w.fast ? !i.aiOnly || !ai : !fastOn || i.aiOnly || ((i.type || "song") === "song" && !i.meta && !i.spotifyId));
-  const pool = items.filter(mine);
+  // (3.17.2) what has to wait: songs that still need their Spotify page while Spotify asked for a pause, and the
+  // songs of lists while YouTube's sign-in wall is up
+  const spSlow = spotifySlow(), wall = ytWall.until > Date.now();
+  const mine = (i) => i.status === "pending" && !(spSlow && needsSpotify(i)) && !(wall && i.parent)
+    && (w.fast ? !i.aiOnly || !ai : !fastOn || i.aiOnly || ((i.type || "song") === "song" && !i.meta && !i.spotifyId));
+  let pool = items.filter(mine);
   if (!pool.length) return null;
   const pushed = pool.find((i) => i.priority);
   if (pushed) return pushed;
+  // (3.17.2) while a long list downloads, the first fast lane takes everything else first: a song someone asks
+  // for in between doesn't wait behind a thousand others
+  if (w.fast && w.n === 1) {
+    const long = new Set(items.filter((r) => !r.parent && r.status === "working" && (r.listed || 0) >= 150).map((r) => r.id));
+    const others = long.size ? pool.filter((i) => !long.has(i.root || i.parent)) : [];
+    if (others.length) pool = others;
+  }
   const votes = new Map();
   const v = (i) => { const k = i.root || i.id; if (!votes.has(k)) votes.set(k, rootVotes(i)); return votes.get(k); };
   return pool.sort((a, b) => v(b) - v(a))[0]; // stable: same votes keep their order
 }
 
+const banHit = (text) => (config.banned || []).find((x) => norm(text || "").includes(norm(x)));
+// (3.17.2) YouTube's sign-in wall in the middle of a list: after three songs in a row ran into it, the songs of
+// lists wait 20 minutes and then go on, instead of failing one after the other. Three waits in a row at most
+// (an hour): after that they fail as before, with the hint about cookies. A single request always fails at once.
+const ytWall = { fresh: 0, hits: 0, until: 0, rounds: 0 }; // (fresh: when YouTube cookies were last saved)
+const claimedAt = new WeakMap(); // when a request was last taken up by a lane (not saved with it)
+const YT_WALL = /YouTube asked this server to sign in/;
+function ytWallSeen(item, e) {
+  const hit = e ? !!e.bot || YT_WALL.test(e.message || "") : item.status === "failed" && YT_WALL.test(item.note || "");
+  if (!hit) {
+    if (!e && item.status === "done" && item.note !== "already in the library" && (item.type || "song") === "song") Object.assign(ytWall, { hits: 0, rounds: 0 }); // a download worked
+    return false;
+  }
+  if (!item.parent) return false;
+  // a song that was under way when new cookies were saved ran without them: it says nothing about the wall
+  // now. Back in the line, to be tried with the cookies (it used to start a new wait right after the save)
+  if ((claimedAt.get(item) || 0) < ytWall.fresh) { Object.assign(item, { status: "pending", note: undefined }); return true; }
+  ytWall.hits++;
+  if (ytWall.hits >= 3 && ytWall.until < Date.now() && ytWall.rounds < 3) {
+    ytWall.rounds++;
+    ytWall.until = Date.now() + (Number(process.env.HERMES_YT_WALL_MS) || 20 * 60000);
+    setTimeout(() => wake(), ytWall.until - Date.now() + 500);
+  }
+  if (ytWall.until < Date.now()) return false; // the first two fail as before, and so does everything after the third wait
+  Object.assign(item, { status: "pending", note: undefined });
+  const root = items.find((i) => i.id === (item.root || item.parent));
+  if (root) root.note = "YouTube asked this server to sign in: the rest of this list waits 20 minutes, then goes on (YouTube cookies in Config > YouTube sign-in end this)";
+  return true;
+}
+// a list's "waiting" note goes once its songs are worked on again
+const HOLD_NOTE = /^(Spotify asked for a pause|Spotify didn't answer|YouTube asked this server to sign in: the rest)/;
+function holdOver(item) {
+  const root = item.parent && items.find((i) => i.id === (item.root || item.parent));
+  if (!root || !HOLD_NOTE.test(root.note || "")) return;
+  if (/^Spotify/.test(root.note) ? spotifySlow() : ytWall.until > Date.now()) return;
+  root.note = root.cut ? spotifyCutNote(root) : undefined;
+}
 async function processItem(item, w) {
-  Object.assign(item, { status: "working", note: undefined, by: w.id }); save(); // claimed before any await, so the other worker skips it
-  const banned = (config.banned || []).find((x) => norm(item.query || "").includes(norm(x)));
+  Object.assign(item, { status: "working", note: undefined, by: w.id }); holdOver(item); save(); // claimed before any await, so the other worker skips it
+  claimedAt.set(item, Date.now());
+  const banned = banHit(item.query);
   if (banned) { Object.assign(item, { status: "failed", note: `"${banned}" is on the ban list (Config)` }); save(); return; }
   w.current = item.meta ? `${item.meta.artist} - ${item.meta.title}` : item.query;
   try {
@@ -3007,6 +3165,7 @@ async function processItem(item, w) {
       : type === "playlist" ? await expandPlaylist(item) : type === "karaoke" ? await oneAtATime("karaoke", () => processKaraoke(item))
       : type === "version" ? await oneAtATime("version", () => processVersion(item)) : await processSong(item);
     Object.assign(item, result);
+    ytWallSeen(item, null);
     if (item.group && (item.status === "done" || item.status === "failed")) {
       const g = groups.get(item.group);
       if (g && !g.ended) {
@@ -3018,6 +3177,8 @@ async function processItem(item, w) {
     }
   } catch (e) {
     w.lastError = e.message;
+    if (ytWallSeen(item, e)) return; // (3.17.2) back in the line: the list waits out YouTube's sign-in wall
+    if (e.slow && needsSpotify(item)) { Object.assign(item, spotifyWait(item)); return; } // ...and Spotify's pause
     // a folder another app made that Hermes may not write into: say so (restarting Hermes fixes it)
     const denied = e.code === "EACCES" || /EACCES|permission denied/i.test(e.message);
     const folder = (e.path ? String(e.path).replace(MUSIC, "music") : "") || "a folder in your music folder";
@@ -7520,6 +7681,10 @@ tick();setInterval(tick,5000)</script>`, "text/html; charset=utf-8");
       fs.writeFileSync(YT_COOKIES, (text.startsWith("#") ? "" : "# Netscape HTTP Cookie File\n") + text + "\n", { mode: 0o600 });
     }
     applyYtConfig();
+    // (3.17.2) with new cookies the lists that waited for them go on now. The count of songs that met the wall
+    // stays: when the wall is still there the next song starts a new wait, instead of two more failing first.
+    // Taking the cookies away is no reason to go on.
+    if (text && text !== "-") { Object.assign(ytWall, { fresh: Date.now(), until: 0, rounds: 0 }); wake(); }
     return send(res, 200, publicConfig());
   }
   if (post && p === "/api/config") {
@@ -7543,8 +7708,8 @@ tick();setInterval(tick,5000)</script>`, "text/html; charset=utf-8");
   }
   if (get && p === "/api/requests") {
     const pos = new Map(queueOrder().map((i, n) => [i.id, n + 1]));
-    const list = items.filter((i) => !i.parent).slice(-50).reverse().map(({ id, type, query, status, title, artist, note, created, priority, askedBy, profile, votes, candidates }) => {
-      const r = { id, type: type || "song", query, status, title, artist, note, created, priority: !!priority, by: askedBy, askedBy, profile,
+    const list = items.filter((i) => !i.parent).slice(-50).reverse().map(({ id, type, query, status, title, artist, note, created, priority, askedBy, profile, votes, candidates, listed, total, cut }) => {
+      const r = { id, type: type || "song", query, status, title, artist, note, created, priority: !!priority, by: askedBy, askedBy, profile, listed, total, cut: !!cut || undefined,
         votes: (votes || []).length, voters: votes || [], pos: pos.get(id) };
       if (status === "ask" && candidates && candidates[0]) { // "Is this the song?"
         const c = candidates[0];
@@ -7766,12 +7931,18 @@ Reply with ONE line of JSON and nothing else: {"songs":["Artist - Title", ...]} 
       return send(res, 502, { error: "couldn't read the screenshot: " + e.message });
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
-  if (post && p === "/api/requests") {
+  if (post && (p === "/api/requests" || p === "/api/requests/list")) {
     const ip = req.socket.remoteAddress;
     const hits = (rate.get(ip) || []).filter((t) => Date.now() - t < 60000);
     if (hits.length >= config.ratePerMinute) return send(res, 429, { error: "Slow down a little" });
     rate.set(ip, [...hits, Date.now()]);
-    const b = await readBody(req);
+    const b = await readBody(req, 400000); // (3.17.2: room for a pasted list of 2,000 song links)
+    // (3.17.2) many Spotify song links at once: one request with a song per link. /api/requests/list is the door
+    // Sour Player 0.16.2 uses; the plain door takes a pasted block too (older apps, other pages).
+    if (p === "/api/requests/list" || (spotifyTrackIds(b.query).length >= 2 && (!b.type || b.type === "song"))) {
+      const r = requestList(b);
+      return send(res, r.code, r.body);
+    }
     const q = String(b.query || "").trim().slice(0, 200);
     const type = ["song", "album", "artist", "karaoke", "version"].includes(b.type) ? b.type : "song";
     if (q.length < 2) return send(res, 400, { error: type === "version" ? "paste a link to the version, or type a few words about it (e.g. kasane teto)" : `Enter ${type === "song" || type === "karaoke" ? "a song" : type === "album" ? "an album" : "an artist"} name` });
