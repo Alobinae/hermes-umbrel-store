@@ -5609,7 +5609,8 @@ const SHOP_SLOTS = ["decoration", "frame", "nameStyle", "banner", "effect", "bub
 // p.equipped.style, so it follows the person to every device. Sour Player 0.10.2-0.16 keep working: to them
 // every look is already theirs and costs 0 points, and the old shop lists no Game Styles.
 // points back for looks bought before 3.18 (once, on the first start): "list-price" gives each person the shop
-// price of every look they own (gifts count for whoever got them), "none" gives nothing back
+// price of every look they own (a look someone got as a gift goes back to the friend who paid for it, when the
+// gift is still in their last 30 gifts), "none" gives nothing back
 const REFUND_POLICY = "list-price";
 const SEASONAL_ALL_YEAR = true; // seasonal looks (pumpkin, santa hat...) can be worn all year
 // the group crown (the old group fund's look) is everyone's; the party hat stays with accounts from before 0.10
@@ -5673,12 +5674,23 @@ function spendPoints(p, n, why) {
 setTimeout(() => {
   if (social.shop017) return;
   const price = Object.fromEntries(shopItems().map((it) => [it.id, Number(it.price) || 0]));
-  let back = 0, people = 0;
+  // the account that paid (a merged account's points go to the one it became)
+  const payer = (id) => { let x = profiles[id]; for (let i = 0; x && x.mergedInto && i < 5; i++) x = profiles[x.mergedInto]; return x && !x.mergedInto ? x : null; };
+  const owed = new Map();
   for (const x of Object.values(profiles)) {
     if (x.lastBuy) x.lastBuy = null;
     if (Array.isArray(x.shopWish)) x.shopWish = x.shopWish.filter(isStyleId);
     if (x.mergedInto || REFUND_POLICY !== "list-price" || !Array.isArray(x.owned)) continue;
-    const n = x.owned.filter((id) => !isStyleId(id)).reduce((sum, id) => sum + (price[id] || 0), 0);
+    const gifts = Array.isArray(x.shopGifts) ? x.shopGifts : [];
+    for (const id of new Set(x.owned.filter((id) => !isStyleId(id)))) {
+      if (!price[id]) continue;
+      const gift = gifts.find((g) => g && g.item === id && g.fromId);
+      const who = (gift && payer(gift.fromId)) || x;
+      owed.set(who, (owed.get(who) || 0) + price[id]);
+    }
+  }
+  let back = 0, people = 0;
+  for (const [x, n] of owed) {
     if (n <= 0) continue;
     const w = wallet(x);
     w.balance += n;
