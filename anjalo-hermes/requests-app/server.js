@@ -4069,7 +4069,9 @@ function finalProfile(id) {
 }
 const ownerOfProfile = (p) => (p ? (p.navidrome ? "nd:" + p.navidrome : p.id) : null);
 async function versionsCaller(src, profileId, key) {
-  const nd = await ndUserFromCredential(src);
+  // (a Navidrome that's slow or away doesn't hold up the list or a play: the profile answers, and the login's
+  // answer is kept for next time)
+  const nd = await Promise.race([ndUserFromCredential(src), new Promise((ok) => setTimeout(() => ok(null), 3000))]);
   const own = profileId ? ownProfile(String(profileId), key) : null;
   if (nd) {
     const prof = (own && own.navidrome === nd.user ? own : visibleProfiles().find((x) => x.navidrome === nd.user)) || own;
@@ -4119,7 +4121,7 @@ function versionsExport() {
 }
 
 async function versionsRoute(req, res, p, get, post, url) {
-  settleVersionOwners();
+  if (p !== "/api/versions/file") settleVersionOwners();
   if (get && p === "/api/versions") { // every song with versions, and the asking person's plays of each
     // (3.18) by their Navidrome login (u, t, s in the address, as Navidrome takes it), else by profile as before
     const profileId = String(url.searchParams.get("profile") || "");
