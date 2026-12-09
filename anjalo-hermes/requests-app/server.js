@@ -3673,6 +3673,66 @@ function labelFromSource(title, channel, base, entry) {
   return `Version ${((entry && entry.versions.length) || 0) + 2}`;
 }
 
+// (3.18) what kind of version it is: "instrumental" (karaoke, off vocal, a backing track...), "live", "acoustic",
+// "remix" (sped up, slowed and nightcore edits too), "cover", "other", or null when nothing says. Worked out from
+// its name and the titles it came with (the upload's, the library file's); admins (and whoever asked for it) can
+// set it themselves with /api/versions/rename { kind }. Sour Player shows an instrumental as a CD.
+const VERSION_KINDS = ["instrumental", "live", "acoustic", "remix", "cover", "other"];
+// clear enough to count anywhere in a title
+const KIND_NO_VOICE = /\b(instrumental|karaoke|off[\s-]?vocals?|backing[\s-]?tracks?|no[\s-]?vocals?|without[\s-]vocals?|vocal[\s-]?less|minus[\s-]?one)\b|カラオケ|オフ\s?[ボヴ]ーカル|インスト|伴奏/i;
+// only in the version's name, or in brackets / after a dash in a title ("Song (Live at Budokan)")
+const KIND_WORDS = [
+  ["instrumental", /\b(inst|instrumental|karaoke|off[\s-]?vocals?|backing[\s-]?tracks?|no[\s-]?vocals?|vocal[\s-]?less|minus[\s-]?one)\b|カラオケ|オフ\s?[ボヴ]ーカル|インスト|伴奏/i],
+  ["live", /\b(live|concert|in concert|live session)\b|ライブ|ライヴ|生歌/i],
+  ["acoustic", /\b(acoustic|unplugged|piano|guitar)\b|アコースティック|アコギ|ピアノ/i],
+  ["remix", /\b(remix|rmx|re-mix|bootleg|mashup|mash-up|sped[\s-]*up|speed[\s-]*up|slowed|nightcore|reverb|lo-?fi|8d)\b|リミックス/i],
+  ["cover", /\b(cover|covered|self[\s-]?cover|utaite|utau|vocaloid|synth ?v)\b|歌ってみた|カバー/i],
+];
+// "<someone> ver." is someone else singing it; these aren't people
+const NOT_A_SINGER = /^(tv|tv size|short|full|full size|long|english|japanese|chinese|korean|spanish|album|single|movie|film|game|anime|opening|ending|op|ed|extended|original|radio|demo|new|old|alt|alternate|another|band|edit|special|official|mv|music video|lyric|\d+)$/i;
+function versionKind(label, ...titles) {
+  const bits = [String(label || "")];
+  for (const t of titles) {
+    const s = String(t || "").replace(/_/g, " ");
+    if (!s) continue;
+    if (KIND_NO_VOICE.test(s)) return "instrumental";
+    for (const m of s.matchAll(/[([（【「『]([^)\]）】」』]+)[)\]）】」』]/g)) bits.push(m[1]);
+    const sv = splitVersion(s.replace(/\.[a-z0-9]{2,4}$/i, ""));
+    if (sv) bits.push(sv.what);
+  }
+  const all = bits.join(" | ");
+  for (const [kind, re] of KIND_WORDS) if (re.test(all)) return kind;
+  if (VOICES_EN.test(all) || VOICES_JP.some(([jp]) => all.includes(jp))) return "cover";
+  for (const b of bits.slice(1)) {
+    const m = b.trim().match(/^(.*?)\s*\b(ver|version)\b\.?$/i);
+    if (m && m[1].trim() && !NOT_A_SINGER.test(m[1].trim())) return "cover";
+  }
+  return null;
+}
+// what the version is called and what it came as: the kind, unless someone picked it themselves
+const autoKind = (v) => versionKind(v.label, v.source && v.source.title, v.tags && v.tags.title, v.from && path.basename(v.from));
+// versions from before kinds: worked out once (null stays null after that, so a kind taken away isn't put back)
+{
+  let n = 0;
+  for (const s of Object.values(versionsDb))
+    for (const v of s.versions || []) if (!("kind" in v)) { v.kind = autoKind(v); n++; }
+  if (n) { try { saveVersions(); } catch {} }
+}
+
+// (3.18) A version has two halves. The catalog half is what Sour Player lists and plays it by (and what a
+// Navidrome plugin will hold one day: docs/versions-plugin.md in Sour Player); the file half only means something
+// to this Hermes Music: its audio file, where it was in the library, its old tags, the download it came from,
+// how sure the timing is, and whether its kind was picked by hand.
+const VERSION_FILE_FIELDS = ["file", "from", "tags", "source", "z", "kindSet"];
+// the Navidrome account that asked for a version (versions from before 3.18 know only the profile)
+const requesterOf = (v) => v.requesterUser || (v.profile && (finalProfile(v.profile) || {}).navidrome) || null;
+const versionCatalog = (v) => ({ id: v.id, label: v.label, kind: VERSION_KINDS.includes(v.kind) ? v.kind : null,
+  seconds: v.seconds || 0, offset: v.offset || 0, lineUp: !!v.lineUp, timing: v.timing, gain: v.gain || 1,
+  video: v.video ? { videoId: v.video.videoId, title: v.video.title || "", channel: v.video.channel || "", offset: v.video.offset || 0, timing: v.video.timing || "" } : null,
+  by: v.by || null, profile: v.profile || null, requesterUser: requesterOf(v), at: v.at,
+  link: v.source ? v.source.link || null : null, requested: !!v.source, moved: !!v.from });
+const versionFileFields = (v) => Object.fromEntries(VERSION_FILE_FIELDS.map((k) => [k, v[k] === undefined ? null : v[k]]));
+
 // ---- where a version sits against the original (and whether it stays in step all the way through) ----
 // loudness changes (as in onsets) at any frame size: 50 ms frames to find the place, 10 ms to pin it down
 function onsetsAt(pcm, frame) {
@@ -3861,14 +3921,19 @@ async function processVersion(item) {
       fs.copyFileSync(got, path.join(VERSIONS_DIR, rel));
       const title = clean1(src.title || info.title || "", 200);
       const channel = clean1(String(src.channel || info.channel || info.uploader || "").replace(/\s*-\s*Topic$/i, ""), 100);
-      const label = clean1(String(item.label || "").trim(), 40) || labelFromSource(title, channel, base, versionsDb[base.key]);
+      let label = clean1(String(item.label || "").trim(), 40) || labelFromSource(title, channel, base, versionsDb[base.key]);
+      // (3.18) what kind it is; an instrumental nobody named is called that rather than "Version 2"
+      const kind = versionKind(label, title);
+      if (kind === "instrumental" && !String(item.label || "").trim() && /^Version \d+$/.test(label)) label = "Instrumental";
       const videoId = src.videoId || null;
-      const v = { id, label, file: rel, seconds: Math.round((await probeInfo(path.join(VERSIONS_DIR, rel))).d) || Number(info.duration) || 0,
+      const v = { id, label, kind, file: rel, seconds: Math.round((await probeInfo(path.join(VERSIONS_DIR, rel))).d) || Number(info.duration) || 0,
         offset: 0, lineUp: false, timing: "pending", gain: 1,
         source: { link: src.link || src.url, title, channel, videoId },
         // a YouTube upload is its own music video (the same recording, so already in step)
         video: videoId ? { videoId, title, channel, offset: 0, timing: "same" } : null,
         by: item.askedBy || (item.profile && profiles[item.profile] ? profiles[item.profile].name : null), profile: item.profile || null,
+        // (3.18) and their Navidrome account, so it stays theirs wherever they sign in
+        requesterUser: (finalProfile(item.profile) || {}).navidrome || null,
         at: new Date().toISOString() };
       addVersion(base, v);
       queueVersionCheck(base.key, id);
@@ -3893,7 +3958,7 @@ function foldFile(file, base, label, who) {
   delete libCache[file];
   // its music video comes along as the version's own
   const vk = c.t ? songKey(c.a || c.aa, c.t) : "", mv = vk ? videos[vk] : null;
-  const v = { id, label, file: rel, seconds: 0, offset: 0, lineUp: false, timing: "pending", gain: 1, source: null,
+  const v = { id, label, kind: versionKind(label, c.t, path.basename(file)), file: rel, seconds: 0, offset: 0, lineUp: false, timing: "pending", gain: 1, source: null,
     video: mv ? { videoId: mv.videoId, title: mv.title || "", channel: mv.channel || "", offset: mv.offset || 0, timing: mv.timing || "auto" } : null,
     by: who || null, profile: null, at: new Date().toISOString(), from,
     tags: { artist: c.a || "", albumArtist: c.aa || "", title: c.t || "", album: c.al || "" } };
@@ -3989,14 +4054,77 @@ async function unfoldVersion(key, v, who) {
   dropVersion(key, v.id);
   return path.relative(MUSIC, dest);
 }
-const publicVersion = (v) => ({ id: v.id, label: v.label, seconds: v.seconds || 0, offset: v.offset || 0, lineUp: !!v.lineUp, timing: v.timing,
-  gain: v.gain || 1, by: v.by || null, profile: v.profile || null, at: v.at, requested: !!v.source, moved: !!v.from,
-  link: v.source ? v.source.link || null : null,
-  video: v.video ? { videoId: v.video.videoId, title: v.video.title || "", channel: v.video.channel || "", offset: v.video.offset || 0, timing: v.video.timing || "" } : null });
+// what Sour Player gets: the catalog half (3.18 adds kind), without who asked for it by Navidrome account (login
+// names stay private; the asking person finds their own in the list's `asked`)
+const publicVersion = (v) => { const { requesterUser, ...c } = versionCatalog(v); return c; };
+
+// ---- (3.18) whose plays and hearts: a Navidrome account ("nd:<username>"), or a profile never signed in with one ----
+// Sour Player 0.17 sends its Navidrome login (u/t/s) beside the profile and key; 0.16 sends only the profile and
+// key, and lands in the same place once its profile is tied to the account. An older profile merged into another
+// counts as that one.
+function finalProfile(id) {
+  let p = profiles[id];
+  for (let i = 0; p && p.mergedInto && profiles[p.mergedInto] && i < 10; i++) p = profiles[p.mergedInto];
+  return p || null;
+}
+const ownerOfProfile = (p) => (p ? (p.navidrome ? "nd:" + p.navidrome : p.id) : null);
+async function versionsCaller(src, profileId, key) {
+  const nd = await ndUserFromCredential(src);
+  const own = profileId ? ownProfile(String(profileId), key) : null;
+  if (nd) {
+    const prof = (own && own.navidrome === nd.user ? own : visibleProfiles().find((x) => x.navidrome === nd.user)) || own;
+    return { owner: "nd:" + nd.user, nd: nd.user, prof, admin: nd.admin === true || !!(prof && isAdmin(prof)), name: prof ? prof.name : nd.name };
+  }
+  return { owner: ownerOfProfile(own), nd: (own && own.navidrome) || null, prof: own, admin: !!(own && isAdmin(own)), name: own ? own.name : null };
+}
+// plays and hearts kept under a profile move to its Navidrome account once the profile is tied to one (on start,
+// and whenever versions are asked for: a profile can be tied at any time). Plays add up; a heart keeps its older date.
+function settleVersionOwners() {
+  let moved = false;
+  for (const [store, plays] of [[versionPlays, true], [versionFavs, false]])
+    for (const from of Object.keys(store)) {
+      if (from.startsWith("nd:")) continue;
+      const to = ownerOfProfile(finalProfile(from));
+      if (!to || to === from) continue;
+      const into = store[to] || (store[to] = {});
+      for (const [key, row] of Object.entries(store[from] || {})) {
+        const have = into[key] || (into[key] = {});
+        for (const [id, x] of Object.entries(row || {})) {
+          if (plays) { have[id] = (Number(have[id]) || 0) + (Number(x) || 0); continue; }
+          const a = have[id] || {}, b = x || {}, ats = [a.at, b.at].filter((n) => n > 0);
+          have[id] = { at: ats.length ? Math.min(...ats) : 0, song: a.song || b.song || null };
+        }
+      }
+      delete store[from];
+      if (plays) versionPlaysDirty = true; else moved = true;
+    }
+  if (moved) saveVersionFavs();
+}
+setTimeout(settleVersionOwners, 3000);
+// (3.18) admins: what a Navidrome plugin would import (GET /api/versions/export). The catalog half of every
+// version, and each Navidrome account's plays and hearts; profiles never tied to an account come apart (by profile
+// id, with their name) so nothing is lost. The file half stays here: Hermes Music keeps serving the audio.
+function versionsExport() {
+  settleVersionOwners();
+  const songs = {};
+  for (const [key, s] of Object.entries(versionsDb))
+    songs[key] = { artist: s.artist, title: s.title, keys: s.keys && s.keys.length ? s.keys : [key], versions: (s.versions || []).map(versionCatalog) };
+  const plays = {}, favs = {}, unlinked = {};
+  for (const [store, out, part] of [[versionPlays, plays, "plays"], [versionFavs, favs, "favs"]])
+    for (const [owner, data] of Object.entries(store)) {
+      if (owner.startsWith("nd:")) out[owner.slice(3)] = data;
+      else (unlinked[owner] ??= { name: (profiles[owner] && profiles[owner].name) || null, plays: {}, favs: {} })[part] = data;
+    }
+  return { schema: 1, made: new Date().toISOString(), hermes: process.env.HM_VERSION || null, songs, plays, favs, unlinked };
+}
 
 async function versionsRoute(req, res, p, get, post, url) {
+  settleVersionOwners();
   if (get && p === "/api/versions") { // every song with versions, and the asking person's plays of each
-    const who = String(url.searchParams.get("profile") || "");
+    // (3.18) by their Navidrome login (u, t, s in the address, as Navidrome takes it), else by profile as before
+    const profileId = String(url.searchParams.get("profile") || "");
+    const caller = await versionsCaller(url.searchParams, null, null);
+    const who = caller.owner || (profileId && ownerOfProfile(finalProfile(profileId))) || profileId;
     const plays = (who && versionPlays[who]) || {};
     const songs = Object.entries(versionsDb).map(([key, s]) => ({ key, keys: s.keys && s.keys.length ? s.keys : [key], artist: s.artist, title: s.title,
       versions: (s.versions || []).map(publicVersion) }));
@@ -4010,7 +4138,17 @@ async function versionsRoute(req, res, p, get, post, url) {
         .map(([id, f]) => ({ id, at: f.at || 0, song: f.song || null })).sort((x, y) => x.at - y.at);
       if (list.length) favs[key] = list;
     }
-    return send(res, 200, { songs, mine, favs });
+    // (3.18) the versions they asked for (so they can rename or remove them), and who Hermes Music took them for
+    const asked = [];
+    if (caller.nd) for (const s of Object.values(versionsDb)) for (const v of s.versions || []) if (requesterOf(v) === caller.nd) asked.push(v.id);
+    return send(res, 200, { songs, mine, favs, asked, account: caller.nd || null });
+  }
+  if ((get || post) && p === "/api/versions/export") { // (3.18) admins: everything a Navidrome plugin would hold, as one file
+    const b = (post && (await readBody(req, 20000))) || {};
+    const q = (k) => (post ? b[k] : url.searchParams.get(k));
+    const caller = await versionsCaller(post ? b : url.searchParams, q("profile"), q("key"));
+    if (!adminOk(b, req) && !caller.admin) return send(res, 403, { error: "admins only" });
+    return send(res, 200, versionsExport(), "application/json", { "content-disposition": `attachment; filename="sour-versions-${dayKey()}.json"` });
   }
   if (get && p === "/api/versions/file") { // the version's audio, with seeking
     const id = String(url.searchParams.get("id") || "");
@@ -4019,27 +4157,29 @@ async function versionsRoute(req, res, p, get, post, url) {
     return sendRanged(req, res, versionFile(found.v), AUDIO_TYPE[path.extname(found.v.file).slice(1).toLowerCase()] || "application/octet-stream");
   }
   if (!post) return send(res, 404, { error: "not found" });
-  const b = await readBody(req, 20000);
-  const prof = b.profile ? ownProfile(String(b.profile), b.key) : null;
-  const admin = adminOk(b, req) || !!(prof && isAdmin(prof));
-  const who = prof ? prof.name : clean1(b.by, 40) || null;
+  const b = (await readBody(req, 20000)) || {};
+  // (3.18) a Navidrome login (credential: "u=..&t=..&s=..") or the profile and its key
+  const caller = await versionsCaller(b, b.profile, b.key);
+  const prof = caller.prof;
+  const admin = adminOk(b, req) || caller.admin;
+  const who = caller.name || clean1(b.by, 40) || null;
   if (p === "/api/versions/played") { // a song with versions counted as played: which one it was
-    if (!prof) return send(res, 403, { error: "sign in to your profile first" });
+    if (!caller.owner) return send(res, 403, { error: "sign in to your profile first" });
     const key = String(b.song || ""), version = String(b.version || "");
     const s = versionsDb[key];
     if (!s || !(version === "original" || s.versions.some((v) => v.id === version))) return send(res, 404, { error: "no such version" });
-    const mine = versionPlays[prof.id] || (versionPlays[prof.id] = {});
+    const mine = versionPlays[caller.owner] || (versionPlays[caller.owner] = {});
     const row = mine[key] || (mine[key] = {});
     row[version] = (row[version] || 0) + 1;
     versionPlaysDirty = true;
     return send(res, 200, { plays: row });
   }
   if (p === "/api/versions/favorite") { // (3.16.1) heart a version of a song (or not): { song, version, on, songId }
-    if (!prof) return send(res, 403, { error: "sign in to your profile first" });
+    if (!caller.owner) return send(res, 403, { error: "sign in to your profile first" });
     const key = String(b.song || ""), version = String(b.version || "");
     const s = versionsDb[key];
     if (!s || !s.versions.some((v) => v.id === version)) return send(res, 404, { error: "no such version" });
-    const mine = versionFavs[prof.id] || (versionFavs[prof.id] = {});
+    const mine = versionFavs[caller.owner] || (versionFavs[caller.owner] = {});
     const row = mine[key] || (mine[key] = {});
     if (b.on) row[version] = { at: (row[version] && row[version].at) || Date.now(), song: clean1(b.songId, 200) || (row[version] && row[version].song) || null };
     else delete row[version];
@@ -4094,17 +4234,22 @@ async function versionsRoute(req, res, p, get, post, url) {
   const found = VERSION_ID.test(id) ? findVersion(id) : null;
   if (!found) return send(res, 404, { error: "no such version" });
   const { key, s, v } = found;
-  const mineToo = !!(prof && v.profile && v.profile === prof.id); // whoever requested it
-  if (p === "/api/versions/rename") {
+  // whoever requested it (by profile, or (3.18) by Navidrome account)
+  const mineToo = !!((prof && v.profile && v.profile === prof.id) || (caller.nd && requesterOf(v) === caller.nd));
+  if (p === "/api/versions/rename") { // { label }, and/or (3.18) { kind }: one of VERSION_KINDS, or null for none
     if (!admin && !mineToo) return send(res, 403, { error: "only admins (or whoever asked for it) can rename a version" });
     const label = clean1(String(b.label || "").trim(), 40);
-    if (!label) return send(res, 400, { error: "type a name" });
-    v.label = label;
+    const setKind = "kind" in b, kind = b.kind === null || b.kind === "" ? null : String(b.kind);
+    if (setKind && kind !== null && !VERSION_KINDS.includes(kind)) return send(res, 400, { error: `pick one of: ${VERSION_KINDS.join(", ")}` });
+    if (!label && !setKind) return send(res, 400, { error: "type a name" });
+    if (label) v.label = label;
+    if (setKind) { v.kind = kind; v.kindSet = true; }
+    else if (!v.kindSet) v.kind = autoKind(v); // a new name can say what it is ("Instrumental")
     saveVersions();
     return send(res, 200, publicVersion(v));
   }
   if (p === "/api/versions/video") { // its own music video: a YouTube link, or "" for none
-    if (!prof && !admin) return send(res, 403, { error: "sign in to your profile first" });
+    if (!caller.owner && !admin) return send(res, 403, { error: "sign in to your profile first" });
     const link = String(b.link || "").trim();
     if (!link) { v.video = null; saveVersions(); return send(res, 200, publicVersion(v)); }
     const videoId = ytId(link) || (/^[\w-]{11}$/.test(link) ? link : null);
@@ -5955,6 +6100,36 @@ async function navidromeUser(credential) {
     } catch {}
     return { user: u.trim().toLowerCase(), name: u.trim(), admin };
   } catch (e) { return { error: "couldn't reach Navidrome: " + e.message }; }
+}
+// (3.18) A Navidrome login as Sour Player sends it: a "u=..&t=..&s=.." string (body.credential), or u, t and s (or p)
+// as fields of a body or of a GET's query, the way Navidrome itself takes them. "" when there's none.
+function credentialOf(src) {
+  if (!src) return "";
+  if (typeof src === "string") return src.slice(0, 1000);
+  const get = (k) => { const x = typeof src.get === "function" ? src.get(k) : src[k]; return typeof x === "string" ? x : ""; };
+  if (get("credential")) return get("credential").slice(0, 1000);
+  const u = get("u"), t = get("t"), s = get("s"), pw = get("p");
+  if (!u || !((t && s) || pw)) return "";
+  return new URLSearchParams(t && s ? { u, t, s } : { u, p: pw }).toString().slice(0, 1000);
+}
+// (3.18) Shared: the Navidrome account behind a Sour Player login ({ user (lowercase), name, admin }), or null when
+// there's no login or Navidrome says no. Anything that wants to know who someone is by their Navidrome account
+// (instead of a profile and its key) asks this. Answers are kept 10 minutes by a hash of the login (never the
+// login itself), so a play doesn't ask Navidrome every time; a "no" is asked again after 30 seconds.
+const ndUsers = new Map(); // sha256(login) -> { until, who: Promise<{ user, name, admin } | null> }
+async function ndUserFromCredential(src) {
+  const credential = credentialOf(src);
+  if (!credential) return null;
+  const h = crypto.createHash("sha256").update(credential).digest("hex");
+  const hit = ndUsers.get(h);
+  if (hit && hit.until > Date.now()) return hit.who;
+  const who = navidromeUser(credential).then((w) => (w && w.user ? w : null), () => null);
+  const entry = { until: Date.now() + 10 * 60000, who };
+  ndUsers.set(h, entry);
+  const got = await who;
+  if (!got) entry.until = Date.now() + 30000;
+  if (ndUsers.size > 500) for (const [k, e] of ndUsers) if (e.until < Date.now() || ndUsers.size > 400) ndUsers.delete(k);
+  return got;
 }
 // an older profile from the same person (made before accounts were tied to Navidrome): its look and favourites
 // fill in whatever the account's profile doesn't have yet, then it's hidden from everyone
