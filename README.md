@@ -101,7 +101,7 @@ Hard-coded risk limits check every proposal, and by default each trade waits for
 2. In **Settings**, paste your Anthropic API key and your Alpaca **paper trading** key ID and secret (free at alpaca.markets).
 3. Turn on **Trading on**, save, and click **Run AI now** during market hours. Suggested trades appear under **Awaiting your approval**.
 
-Source code, risk rules and docs: https://github.com/Urmomnumber1/umbrel-apps/tree/main/stocks-ai
+Source code, risk rules and docs: https://github.com/Alobinae/umbrel-apps/tree/main/stocks-ai
 
 ---
 
@@ -120,4 +120,4 @@ Nothing is downloaded or stored.
 
 Using an unofficial player is against YouTube's terms of service. Not affiliated with YouTube or Google.
 
-Source code, the apps and docs: https://github.com/Urmomnumber1/umbrel-apps/tree/main/sourtube
+Source code, the apps and docs: https://github.com/Alobinae/umbrel-apps/tree/main/sourtube

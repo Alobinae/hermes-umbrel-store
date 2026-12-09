@@ -8,8 +8,8 @@ services:
       APP_PORT: 8000
 
   web:
-    # Built by GitHub Actions in https://github.com/Urmomnumber1/umbrel-apps (source code)
-    image: ghcr.io/urmomnumber1/stocks-ai:0.1.1
+    # Built by GitHub Actions in https://github.com/Alobinae/umbrel-apps (source code)
+    image: ghcr.io/alobinae/stocks-ai:0.1.1
     user: "0:0" # entrypoint fixes /data ownership, then runs the app as uid 1000
     restart: on-failure
     volumes:

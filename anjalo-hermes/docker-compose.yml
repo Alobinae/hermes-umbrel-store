@@ -24,7 +24,7 @@ services:
         if [ ! -f "$$D/.ok" ]; then
           mkdir -p "$$D" && node -e '
             const [dir, v] = process.argv.slice(1);
-            const base = "https://raw.githubusercontent.com/Urmomnumber1/hermes-umbrel-store/hermes-music-" + v + "/anjalo-hermes/requests-app/";
+            const base = "https://raw.githubusercontent.com/Alobinae/hermes-umbrel-store/hermes-music-" + v + "/anjalo-hermes/requests-app/";
             Promise.all(["server.js", "index.html", "tv.html", "start.sh", "discord-bot.js", "sour-ears.py", "watch.html"].map(async (f) => {
               let r;
               for (let i = 0; i < 4; i++) { // GitHub sometimes answers 404/5xx for a moment

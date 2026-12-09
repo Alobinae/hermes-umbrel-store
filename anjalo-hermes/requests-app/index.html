@@ -2,8 +2,8 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Hermes Music</title>
 <meta name="theme-color" content="#041a26">
-<link rel="icon" href="https://raw.githubusercontent.com/Urmomnumber1/hermes-umbrel-store/main/anjalo-hermes/icon.png">
-<link rel="apple-touch-icon" href="https://raw.githubusercontent.com/Urmomnumber1/hermes-umbrel-store/main/anjalo-hermes/icon.png">
+<link rel="icon" href="https://raw.githubusercontent.com/Alobinae/hermes-umbrel-store/main/anjalo-hermes/icon.png">
+<link rel="apple-touch-icon" href="https://raw.githubusercontent.com/Alobinae/hermes-umbrel-store/main/anjalo-hermes/icon.png">
 <style>
 :root{color-scheme:dark;--bg:#041a26;--side:#062231;--panel:#02080d;--fg:#d6e6f5;--mut:#5f8aa8;--acc:#3b82f6;--hi:#bfdbfe;--bd:#0f3a52;--box:#1d4f8f}
 *{box-sizing:border-box}
@@ -175,20 +175,20 @@ input[type=checkbox]{accent-color:var(--acc);width:16px;height:16px}
             <p>Sour Player is the music player for Hermes Music: music videos, Group Play, Sour Radio, profiles and requests. It plays the music from the shared library.</p>
             <p id="dl-guess"></p>
             <div class="dl">
-              <a id="dl-win" href="https://github.com/Urmomnumber1/feishin/releases/latest/download/Sour-Player-win-x64.exe">Windows<small>Sour-Player-win-x64.exe</small></a>
-              <a id="dl-appimage" href="https://github.com/Urmomnumber1/feishin/releases/latest/download/Sour-Player-linux-x86_64.AppImage">Linux (any)<small>AppImage</small></a>
-              <a id="dl-deb" href="https://github.com/Urmomnumber1/feishin/releases/latest/download/Sour-Player-linux-amd64.deb">Linux (Ubuntu / Mint / Debian)<small>.deb</small></a>
-              <a id="dl-mac" href="https://github.com/Urmomnumber1/feishin/releases/latest/download/Sour-Player-mac-arm64.dmg">Mac (Apple chip, 2020+)<small>.dmg - test</small></a>
+              <a id="dl-win" href="api/download/Sour-Player-win-x64.exe">Windows<small>Sour-Player-win-x64.exe</small></a>
+              <a id="dl-appimage" href="api/download/Sour-Player-linux-x86_64.AppImage">Linux (any)<small>AppImage</small></a>
+              <a id="dl-deb" href="api/download/Sour-Player-linux-amd64.deb">Linux (Ubuntu / Mint / Debian)<small>.deb</small></a>
+              <a id="dl-mac" href="api/download/Sour-Player-mac-arm64.dmg">Mac (Apple chip, 2020+)<small>.dmg - test</small></a>
               <a id="dl-iphone" href="app/">iPhone / iPad<small>open, then Add to Home Screen</small></a>
               <a id="dl-ipa" href="api/iphone.ipa">iPhone app<small id="dl-ipa-v">.ipa for SideStore</small></a>
               <a id="dl-android" href="api/android.apk">Android phone<small id="dl-android-v">.apk</small></a>
-              <a id="dl-mac-intel" href="https://github.com/Urmomnumber1/feishin/releases/latest/download/Sour-Player-mac-x64.dmg">Mac (Intel)<small>.dmg - test</small></a>
+              <a id="dl-mac-intel" href="api/download/Sour-Player-mac-x64.dmg">Mac (Intel)<small>.dmg - test</small></a>
             </div>
             <ol>
               <li><b>Not sure which you have?</b> If your computer has a Start button with the Windows logo, pick <b>Windows</b>. Almost every PC and laptop from a shop runs Windows. Linux is something you would have installed on purpose.</li>
               <li><b>Windows:</b> open the downloaded file. If Windows says the app is unrecognised, click <b>More info</b> &gt; <b>Run anyway</b>.</li>
               <li><b>iPhone / iPad:</b> open this page in <b>Safari</b> and tap <b>iPhone / iPad</b>. Then tap the <b>Share</b> button &gt; <b>Add to Home Screen</b>. Sour Player gets its own icon and opens full screen; sign in to your music server once. It updates by itself.</li>
-              <li><b>iPhone, the real app (SideStore):</b> lock screen controls, background playback and offline songs work best here. Set up SideStore once (sidestore.io). Then in <b>Safari</b> tap <b>iPhone app</b> above to download the newest .ipa, and in SideStore go to <b>My Apps</b> &gt; <b>+</b> and pick it from Downloads. Or in SideStore go to <b>Sources</b> &gt; <b>+</b>, add <code>https://raw.githubusercontent.com/Urmomnumber1/feishin/hermes-music-video/mobile/sidestore.json</code> and install <b>Sour Player</b> from it: new versions then show up as updates there.</li>
+              <li><b>iPhone, the real app (SideStore):</b> lock screen controls, background playback and offline songs work best here. Set up SideStore once (sidestore.io). Then in <b>Safari</b> tap <b>iPhone app</b> above to download the newest .ipa, and in SideStore go to <b>My Apps</b> &gt; <b>+</b> and pick it from Downloads. Or in SideStore go to <b>Sources</b> &gt; <b>+</b>, add <code id="dl-sidestore">https://raw.githubusercontent.com/Alobinae/feishin/hermes-music-video/mobile/sidestore.json</code> and install <b>Sour Player</b> from it: new versions then show up as updates there.</li>
               <li><b>Android:</b> open this page on your phone and tap <b>Android phone</b>, then open the downloaded file (allow installing from your browser when Android asks). It updates itself after that. <b>Still on the old app (0.2 or older)?</b> Uninstall it first: 0.10.6 is signed with a new key, so Android won't install it over the old one (you'll sign in once more).</li>
               <li><b>Linux AppImage:</b> right-click it &gt; Properties &gt; allow running as a program (or <code>chmod +x</code>), then open it. <b>.deb:</b> double-click it, or <code>sudo apt install ./Sour-Player-linux-amd64.deb</code>.</li>
               <li>In Sour Player: add your music server (Navidrome), then <b>Settings &gt; General &gt; Music videos</b> &gt; Hermes Music address: <code id="dl-addr">this page&#39;s address</code>.</li>
@@ -846,6 +846,10 @@ $("f").onsubmit = async (e) => {
   if ($("dl-addr") && location.protocol !== "file:") $("dl-addr").textContent = location.origin;
   fetch("api/android.apk?info=1").then((r) => r.json()).then((j) => { if (j.version) $("dl-android-v").textContent = ".apk - v" + j.version; }).catch(() => {});
   fetch("api/iphone.ipa?info=1").then((r) => r.json()).then((j) => { if (j.version) $("dl-ipa-v").textContent = ".ipa - v" + j.version; }).catch(() => {});
+  // (3.18) the SideStore source's new address (Sour Player moved to Alobinae/sour-apps) once it is there; the old
+  // one keeps working and gets every new version too
+  const store = "https://raw.githubusercontent.com/Alobinae/sour-apps/release/apps/sour-player/mobile/sidestore.json";
+  fetch(store, { cache: "no-store" }).then((r) => { if (r.ok && $("dl-sidestore")) $("dl-sidestore").textContent = store; }).catch(() => {});
 })();
 
 function tab(name) {
