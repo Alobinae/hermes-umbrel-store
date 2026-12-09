@@ -5514,7 +5514,73 @@ function deleteProfile(id) {
   delete profiles[id];
   return true;
 }
-const ownProfile = (id, key) => { const p = profiles[id]; return p && !p.mergedInto && key && keyHashes(p).includes(hashKey(key)) ? p : null; };
+// ---- (3.18, Sour Player 0.17) one key per device, and this Hermes Music's id and addresses ----
+// Signing in on a device replaces only that device's key (keys{device: {h, t}}, at most 20; the one unused
+// longest goes when there are more), so a phone, a laptop and the next Sour apps never push each other out.
+// Keys from before (keyHashes) keep working.
+const DEVICE_KEYS_MAX = 20;
+const cleanDevice = (d) => { const s = String(d || "").trim(); return /^[\w.:-]{3,80}$/.test(s) ? s : ""; };
+function setDeviceKey(p, device, key) {
+  const keys = p.keys && typeof p.keys === "object" && !Array.isArray(p.keys) ? p.keys : {};
+  keys[device] = { h: hashKey(key), t: Date.now() };
+  const ids = Object.keys(keys);
+  if (ids.length > DEVICE_KEYS_MAX) {
+    for (const d of ids.sort((a, b) => (keys[a].t || 0) - (keys[b].t || 0)).slice(0, ids.length - DEVICE_KEYS_MAX)) delete keys[d];
+  }
+  p.keys = keys;
+}
+const ownProfile = (id, key) => {
+  const p = profiles[id];
+  if (!p || p.mergedInto || !key) return null;
+  const h = hashKey(key);
+  if (keyHashes(p).includes(h)) return p;
+  for (const k of Object.values(p.keys && typeof p.keys === "object" ? p.keys : {})) {
+    if (k && k.h === h) {
+      if (Date.now() - (k.t || 0) > 3600000) { k.t = Date.now(); profilesDirty = true; } // still in use (for the oldest-out rule)
+      return p;
+    }
+  }
+  return null;
+};
+// This Hermes Music's own id (Sour Player never mistakes another Hermes Music for this one) and the addresses
+// signed-in friends reached it at: home (umbrel.local, 192.168.x) and Tailscale (100.64/10, *.ts.net), never a
+// public one. /api/status lists them, so the app finds Hermes Music and Navidrome next to it at home and away
+// without a new login. Only signed-in requests count, so nobody can fill the list with made-up names.
+const HERMES_ID_FILE = "/data/hermes-id";
+const HOSTS_FILE = "/data/hermes-addresses.json";
+const HERMES_ID = (() => {
+  try { const s = fs.readFileSync(HERMES_ID_FILE, "utf8").trim(); if (/^[\w-]{8,64}$/.test(s)) return s; } catch {}
+  const id = crypto.randomUUID();
+  try { fs.writeFileSync(HERMES_ID_FILE, id); } catch {}
+  return id;
+})();
+const seenHosts = (() => { try { const j = JSON.parse(fs.readFileSync(HOSTS_FILE, "utf8")); return j && typeof j === "object" && !Array.isArray(j) ? j : {}; } catch { return {}; } })();
+let hostsSavedAt = 0;
+function privateHost(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)*\.(local|ts\.net)$/.test(h)) return true;
+  const p = h.split(".").map(Number);
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  return p[0] === 10 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+}
+function noteHost(req) {
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+  const m = /^([a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(host);
+  if (!m || !privateHost(m[1])) return;
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https" ? "https" : "http";
+  const addr = `${proto}://${host}`;
+  const fresh = !seenHosts[addr];
+  seenHosts[addr] = Date.now();
+  const all = Object.keys(seenHosts);
+  if (all.length > 12) for (const a of all.sort((x, y) => seenHosts[x] - seenHosts[y]).slice(0, all.length - 12)) delete seenHosts[a];
+  if (fresh || Date.now() - hostsSavedAt > 3600000) {
+    hostsSavedAt = Date.now();
+    try { fs.writeFileSync(HOSTS_FILE, JSON.stringify(seenHosts)); } catch {}
+  }
+}
+const hermesAddresses = () => Object.keys(seenHosts).sort((a, b) => seenHosts[b] - seenHosts[a]).slice(0, 6);
+// Navidrome's port on the Umbrel (Sour Player adds it to each of the addresses above)
+const navidromePort = () => { const n = Number(config.navidromePort || process.env.NAVIDROME_PORT); return Number.isInteger(n) && n > 0 && n < 65536 ? n : 4533; };
 const privacy = (p) => (p.custom && p.custom.privacy) || {};
 const isInvisible = (p) => !!(p.custom && p.custom.invisible);
 function topEntries(obj, n) { return Object.entries(obj || {}).sort((a, b) => (b[1].n ?? b[1]) - (a[1].n ?? a[1])).slice(0, n); }
@@ -6053,7 +6119,7 @@ function mergeProfile(from, into) {
     for (const [a, n] of Object.entries(from.stats.artists || {})) st.artists[a] = (st.artists[a] || 0) + n;
   }
   from.mergedInto = into.id;
-  from.keyHashes = []; delete from.keyHash;
+  from.keyHashes = []; delete from.keyHash; delete from.keys;
 }
 const visibleProfiles = () => Object.values(profiles).filter((x) => !x.mergedInto);
 
@@ -6093,10 +6159,12 @@ async function sourRoute(req, res, p, get, post, url) {
     if (who.admin !== null) prof.admin = who.admin;
     let merged = null;
     if (old && old !== prof && !old.navidrome) { mergeProfile(old, prof); merged = old.id; }
-    const key = crypto.randomUUID();
-    prof.keyHashes = [...keyHashes(prof), hashKey(key)].slice(-8);
+    const key = crypto.randomUUID(), device = cleanDevice(b.device);
+    if (device) { prof.keyHashes = keyHashes(prof); setDeviceKey(prof, device, key); } // 3.18: this device's own key
+    else prof.keyHashes = [...keyHashes(prof), hashKey(key)].slice(-8);
     delete prof.keyHash;
     saveProfiles();
+    noteHost(req);
     return send(res, 200, { id: prof.id, key, account: who.user, merged, profile: publicProfile(prof, true) });
   }
   if (post && p === "/api/profiles/navidrome/check") { // refreshes whether a signed-in account is a Navidrome admin
@@ -6117,6 +6185,7 @@ async function sourRoute(req, res, p, get, post, url) {
     const b = await readBody(req, 50000);
     const me = ownProfile(String(b.id || ""), b.key);
     if (!me) return send(res, 403, { error: "unknown profile" });
+    noteHost(req);
     const now = Date.now(), song = b.listening ? groupSong(b.listening) : null;
     if (me.playing && me.listening && now - (me.lastSeen || 0) < 60000) { // listening time since the last heartbeat
       const dt = Math.min(now - me.lastSeen, 30000) / 1000;
@@ -7290,6 +7359,8 @@ tick();setInterval(tick,5000)</script>`, "text/html; charset=utf-8");
       pending: c("pending"), working: c("working"), done: c("done"), failed: c("failed"), asking: c("ask"),
       library: { files: library.files, scanning: library.scanning, scanned: library.scanned },
       canTranslate: !!config.claudeToken, // Sour Player's Translate button (the token itself never leaves)
+      // 3.18: who this Hermes Music is and where friends reach it (Sour Player 0.17 finds it at home and away)
+      id: HERMES_ID, addresses: hermesAddresses(), navidromePort: navidromePort(),
     });
   }
 
