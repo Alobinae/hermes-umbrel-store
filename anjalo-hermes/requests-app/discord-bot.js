@@ -1,5 +1,5 @@
-// Hermes Music's Discord bot (3.11): music, ambience and sound effects in a Discord voice channel, for
-// D&D nights. Run from the Discord Bot tab in Sour Player (admins, and people they allow in Config).
+// Hermes Music's Discord bot, Sour Box (3.11): music, ambience and sound effects in a Discord voice channel,
+// for D&D nights. Run from the Sour Box page in Sour Player (admins, and people they allow in Config).
 // Hermes Music starts this as its own process once a bot token is saved in Config; the Discord libraries
 // are installed into BOT_DEPS by Hermes the first time. It talks to Hermes over IPC:
 //   Hermes -> bot: { id, cmd, args }
@@ -8,7 +8,7 @@
 // any number of looping ambience tracks, and one-shot sound effects on top. ffmpeg decodes each file.
 // BOT_FAKE=1: no Discord at all (a pretend server with two voice channels, and what would be sent goes
 // into BOT_DATA/fake-voice.wav), for trying the tab out without a bot.
-// (3.17) "Hey Sour Box": with the ears switched on (Sour Player's Discord Bot tab), the bot stays undeafened
+// (3.17) "Hey Sour Box": with the ears switched on (Sour Player's Sour Box page), the bot stays undeafened
 // in the voice channel and listens. What someone says goes, one sentence at a time, to a helper on this
 // machine (sour-ears.py: Vosk speech recognition, nothing leaves the Umbrel); only sentences with "Sour Box"
 // in them go on to Hermes Music, as text. Nothing is recorded or kept. The same commands can be typed:
@@ -242,7 +242,10 @@ function advance(dir, ended = false) {
   startSong(i);
 }
 
-const view = (it) => it && { id: it.id, title: it.title, artist: it.artist || "", duration: it.duration || 0 };
+// (Sour Box) also the album, a cover (Hermes's /api/discord-bot/art, or Navidrome's ids when Sour Player sent
+// them) and where the song is from ("lib": the music library, "dnd": the bot's own library)
+const view = (it) => it && { id: it.id, title: it.title, artist: it.artist || "", duration: it.duration || 0, album: it.album || "", art: it.art || "",
+  ...(it.songId ? { songId: it.songId } : {}), ...(it.albumId ? { albumId: it.albumId } : {}), ...(it.imageId ? { imageId: it.imageId } : {}), ...(it.src ? { src: it.src } : {}) };
 
 // ---------- Discord (or the pretend one) ----------
 let client = null;
@@ -684,7 +687,7 @@ function stopFakeSink() {
   fakeOut = null;
 }
 
-// ---------- what Hermes Music (the Discord Bot tab) asks for ----------
+// ---------- what Hermes Music (the Sour Box page) asks for ----------
 function stopAll(now = false) {
   if (st.music) { if (now) st.music.kill(); else { st.music.stopping = true; st.music.step = 1 / 25; } }
   st.paused = true;

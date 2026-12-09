@@ -449,17 +449,17 @@ input[type=checkbox]{accent-color:var(--acc);width:16px;height:16px}
       <p class="sub2">Only needed when requests fail with &quot;YouTube asked this server to sign in&quot;. In a browser where you&#39;re logged into YouTube (a spare Google account is safest), export <b>cookies.txt</b> for youtube.com with a cookies.txt extension, open the file, and paste all of it here. It stays on this Umbrel and is only given to the downloader.</p>
       <div class="row" style="align-items:flex-start"><label for="c-ytc">YouTube cookies<small id="ythint">none saved</small></label><textarea id="c-ytc" rows="3" spellcheck="false" placeholder="paste cookies.txt here ( - removes the saved one )" style="flex:1;min-width:0;font:inherit;font-size:.75rem;background:transparent;color:inherit;border:1px solid var(--bd);border-radius:6px;padding:6px"></textarea><button class="btn" id="c-ytsave" style="margin:0">Save</button><span id="ytmsg" class="sub2" style="margin:0"></span></div>
 
-      <div class="grp">&#9662; Discord bot</div>
-      <p class="sub2">For D&amp;D nights: a bot that plays music, ambience and sound effects in a Discord voice channel, run from the <b>Discord Bot</b> tab in Sour Player by admins and the people you allow under Sour Player accounts below. Its sounds are kept apart from the music library. Set it up once: open <b>discord.com/developers/applications</b> &rarr; <b>New Application</b> (the name is what the bot will be called) &rarr; <b>Bot</b> &rarr; <b>Reset Token</b>, copy the token, paste it here and Save. Then press <b>Invite</b> and pick your server.</p>
+      <div class="grp">&#9662; Sour Box (Discord bot)</div>
+      <p class="sub2">For D&amp;D nights: a bot that plays music, ambience and sound effects in a Discord voice channel, run from the <b>Sour Box</b> page in Sour Player (Sour &rarr; Sour Box) by admins and the people you allow under Sour Player accounts below. Its sounds are kept apart from the music library. Set it up once: open <b>discord.com/developers/applications</b> &rarr; <b>New Application</b> (the name is what the bot will be called) &rarr; <b>Bot</b> &rarr; <b>Reset Token</b>, copy the token, paste it here and Save. Then press <b>Invite</b> and pick your server.</p>
       <div class="row"><label for="c-dbtok">Bot token<small id="dbhint">not set</small></label><input type="password" id="c-dbtok" placeholder="blank = keep, - = remove" autocomplete="off"></div>
       <div class="row"><label>Status<small>after saving the token</small></label><span id="dbstatus" class="sub2" style="margin:0">not set up</span><a class="btn" id="dbinvite" target="_blank" rel="noopener" style="margin:0 0 0 8px;display:none;text-decoration:none">Invite</a></div>
-      <p class="sub2"><b>Hey Sour Box</b>: switch it on in Sour Player&#39;s Discord Bot tab, then say &quot;Hey Sour Box, play ...&quot; in the call (also queue, pause, resume, skip, back, stop; typed: <b>/sourbox</b>, or a message that mentions the bot). The listening runs here on the Umbrel and nothing is recorded; the first time it downloads about 100 MB. <b>Music videos</b>: the <a href="/watch/" target="_blank" rel="noopener">watch page</a> shows the video of the song the bot is playing, in step with it. Open it and share that window in the call, or put it on a TV (Discord doesn&#39;t let bots send video themselves). The page can also run inside Discord as an Activity if this Hermes Music has a public https address: in the bot&#39;s application on discord.com/developers, enable Activities and map <b>/</b> to that address followed by <b>/watch</b> (this part hasn&#39;t been tried inside Discord yet). <b>Links</b>: when a song starts, the bot writes its music video&#39;s link into the chat of its voice channel (it needs Send Messages and Embed Links there; the switch is in Sour Player&#39;s Discord Bot tab).</p>
+      <p class="sub2"><b>Hey Sour Box</b>: switch it on in Sour Box&#39;s settings in Sour Player, then say &quot;Hey Sour Box, play ...&quot; in the call (also queue, pause, resume, skip, back, stop; typed: <b>/sourbox</b>, or a message that mentions the bot). The listening runs here on the Umbrel and nothing is recorded; the first time it downloads about 100 MB. <b>Music videos</b>: the <a href="/watch/" target="_blank" rel="noopener">watch page</a> shows the video of the song the bot is playing, in step with it. Open it and share that window in the call, or put it on a TV (Discord doesn&#39;t let bots send video themselves). The page can also run inside Discord as an Activity if this Hermes Music has a public https address: in the bot&#39;s application on discord.com/developers, enable Activities and map <b>/</b> to that address followed by <b>/watch</b> (this part hasn&#39;t been tried inside Discord yet). <b>Links</b>: when a song starts, the bot writes its music video&#39;s link into the chat of its voice channel (it needs Send Messages and Embed Links there; the switch is in Sour Box&#39;s settings in Sour Player).</p>
 
       <div class="grp">&#9662; Sour Player accounts</div>
       <p class="sub2">Sour Player profiles are tied to Navidrome accounts: signing in to Navidrome in Sour Player is all it takes, on every computer. Hermes Music finds Navidrome on this Umbrel by itself; type its address only if the test can&#39;t.</p>
       <div class="row"><label for="c-ndurl">Navidrome address<small>blank = find it automatically</small></label><input type="text" id="c-ndurl" spellcheck="false" autocomplete="off" placeholder="automatic"></div>
       <div class="row"><label>Connection<small>save first, then test</small></label><button class="btn" id="c-ndtest" style="margin:0">Test</button><span id="ndmsg" class="sub2" style="margin:0"></span></div>
-      <div class="row" style="align-items:flex-start"><label>People<small>make someone an admin (Navidrome admins already are), let them use the Discord bot (admins always can), or remove them from Sour Player; needs the Current PIN below if one is set</small></label><div id="sourusers" class="ulist">loading...</div></div>
+      <div class="row" style="align-items:flex-start"><label>People<small>make someone an admin (Navidrome admins already are), let them use Sour Box, the Discord bot (admins always can), or remove them from Sour Player; needs the Current PIN below if one is set</small></label><div id="sourusers" class="ulist">loading...</div></div>
 
       <div class="grp">&#9662; For everyone</div>
       <div class="row" style="align-items:flex-start"><label for="c-ann">Announcement<small>shown once in everyone's Sour Player when you change it (blank = none)</small></label><textarea id="c-ann" rows="2" style="flex:1"></textarea></div>
@@ -913,7 +913,7 @@ $("c-dtpair").onclick = async () => {
     fillCfg(); m.style.color = "#4ade80"; m.textContent = "paired with Downtify";
   } catch (e) { m.style.color = "#f87171"; m.textContent = e.message; }
 };
-// the Discord bot: is the token saved, is it online, the invite link
+// Sour Box (the Discord bot): is the token saved, is it online, the invite link
 function showBot() {
   const db = cfg.discordBot || {};
   $("dbhint").textContent = cfg.hasDiscordToken ? "a token is saved" : "not set";
@@ -959,10 +959,10 @@ async function loadSourUsers() {
         try { if (!DEMO) await api("api/config/sour-users/admin", { method: "POST", body: JSON.stringify({ id: u.id, admin: !u.admin, currentPin: $("c-cur").value }) }); loadSourUsers(); }
         catch (e) { alert(e.message); }
       };
-      // the Discord bot: admins always can; anyone else when an admin allows it here
+      // Sour Box (the Discord bot): admins always can; anyone else when an admin allows it here
       const botb = document.createElement("button"); botb.className = "btn";
-      botb.textContent = u.admin ? "Discord bot: admin" : u.bot ? "Discord bot: allowed" : "Discord bot: no";
-      botb.title = u.admin ? "admins can always use the Discord bot" : u.bot ? "stop them using the Discord bot" : "let them use the Discord bot";
+      botb.textContent = u.admin ? "Sour Box: admin" : u.bot ? "Sour Box: allowed" : "Sour Box: no";
+      botb.title = u.admin ? "admins can always use Sour Box" : u.bot ? "stop them using Sour Box" : "let them use Sour Box";
       botb.disabled = !!u.admin;
       if (u.bot && !u.admin) botb.style.color = "#4ade80";
       botb.onclick = async () => {
