@@ -525,9 +525,11 @@ async function songAlternatives(artist, title, seconds) {
     .sort((x, y) => y.score - x.score).slice(0, 8);
 }
 
-// ---------- the Discord bot (3.11): music, ambience and sound effects in a Discord voice channel ----------
+// ---------- the Discord bot, Sour Box (3.11): music, ambience and sound effects in a Discord voice channel ----------
 // For D&D nights on the friends' Discord. Admins, and whoever they allow in Config > Sour Player accounts, run
-// it from the Discord Bot tab in Sour Player. Its songs, playlists, ambience and sound effects live in Hermes
+// it from the Sour Box page in Sour Player (it was called the Discord Bot tab before Sour Player 0.17; its
+// /api/discord-bot/* addresses and the profiles' discordBot flag keep their names, older apps use them).
+// Its songs, playlists, ambience and sound effects live in Hermes
 // Music's own data folder, not in the music library, so they never show up in Navidrome or Sour Player's
 // normal pages. The bot runs as its own process (discord-bot.js) once a bot token is saved in Config; its
 // Discord libraries are installed into /data/tools/discord-bot the first time.
@@ -538,7 +540,8 @@ const BOT_DEPS = "/data/tools/discord-bot";
 const BOT_PACKAGES = { "discord.js": "14.28.1", "@discordjs/voice": "0.19.2", opusscript: "0.1.1", "libsodium-wrappers": "0.8.4" };
 const BOT_KINDS = ["music", "ambience", "sfx"];
 const BOT_AUDIO = /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac|webm|weba|mp4|wma|aiff?)$/i;
-const NO_BOT = "the Discord bot is for admins and the people they allow (Hermes Music > Config > Sour Player accounts)";
+const NO_BOT = "Sour Box is for admins and the people they allow (Hermes Music > Config > Sour Player accounts)";
+const BOT_ART = path.join(BOT_DIR, "art"); // (Sour Box) covers of what the bot plays, one small jpg per song id
 let botLib = { items: [], playlists: [] };
 try { botLib = { items: [], playlists: [], ...JSON.parse(fs.readFileSync(BOT_LIB, "utf8")) }; } catch {}
 for (const it of botLib.items) if (it.status === "downloading") Object.assign(it, { status: "failed", note: "Hermes Music restarted during the download" });
@@ -616,7 +619,7 @@ function stopBot() {
 }
 function botCall(cmd, args = {}, timeout = 30000) {
   if (!bot.proc) {
-    return Promise.reject(new Error(!config.discordToken ? "there's no Discord bot yet: an admin adds its token in Hermes Music > Config"
+    return Promise.reject(new Error(!config.discordToken ? "there's no Sour Box yet: an admin adds its Discord bot token in Hermes Music > Config"
       : bot.installing ? "the bot is still being set up, try again in a minute" : bot.note || "the bot is starting, try again in a moment"));
   }
   const id = ++bot.seq;
@@ -642,7 +645,8 @@ const botStateView = () => {
   return { ...botSummary(), fake: !!s.fake, guilds: s.guilds || [], voice: s.voice || null,
     music: s.music || { current: null, index: -1, position: 0, paused: true, loop: "off", shuffle: false, queue: [] },
     ambience: s.ambience || [], sfx: s.sfx || [], volumes: s.volumes || { master: 0.9, music: 0.7, ambience: 0.5, sfx: 0.9 }, ears: earsView(),
-    links: { on: config.botLinks !== false, note: botLinks.note }, ...(s.posts ? { posts: s.posts } : {}) };
+    links: { on: config.botLinks !== false, note: botLinks.note }, ...(s.posts ? { posts: s.posts } : {}),
+    sourBox: 1 }; // (Sour Box) songs carry their album and cover (/api/discord-bot/art): Sour Player 0.17 looks for this
 };
 const botItemView = (it) => ({ id: it.id, kind: it.kind, title: it.title, artist: it.artist || "", album: it.album || "", duration: it.duration || 0,
   status: it.status || "ready", note: it.note || "", by: it.by || "", added: it.added || 0 });
@@ -657,17 +661,82 @@ function botLibFile(id) {
   const f = botLibFiles.get(id);
   return f && fs.existsSync(f) ? f : null;
 }
-const botLibTrack = (file, s = {}) => {
-  const c = libCache[file] || {};
-  return { id: botLibId(file), title: clean1(s.title, 200) || c.t || path.basename(file, path.extname(file)), artist: clean1(s.artist, 200) || c.a || c.aa || "",
-    duration: Math.round(Number(s.duration) || 0), file };
+// (Sour Box) where a song's cover is: GET /api/discord-bot/art?id=... (see botArt)
+const botArtUrl = (id) => `/api/discord-bot/art?id=${encodeURIComponent(id)}`;
+// Navidrome's ids of a song, when Sour Player sent them: Sour Box shows Navidrome's own cover and links the album
+const botNavIds = (s) => {
+  const o = {};
+  for (const k of ["songId", "albumId", "imageId"]) { const v = s && s[k]; if (typeof v === "string" && /^[\w.:-]{1,80}$/.test(v)) o[k] = v; }
+  return o;
 };
+const botLibTrack = (file, s = {}) => {
+  const c = libCache[file] || {}, id = botLibId(file);
+  return { id, title: clean1(s.title, 200) || c.t || path.basename(file, path.extname(file)), artist: clean1(s.artist, 200) || c.a || c.aa || "",
+    album: clean1(s.album, 200) || c.al || path.basename(path.dirname(file)), duration: Math.round(Number(s.duration) || 0), file, art: botArtUrl(id), src: "lib", ...botNavIds(s) };
+};
+// the bot's own song (or sound) the way the bot plays it
+const botOwnTrack = (it) => ({ id: it.id, title: it.title, artist: it.artist || "", album: it.album || "", duration: it.duration || 0, file: path.join(BOT_FILES, it.file),
+  art: it.kind === "music" ? botArtUrl(it.id) : "", src: "dnd" });
 // ids -> what the bot plays (with the file): the bot's own sounds, and songs of the music library ("lib-...")
 const botResolve = (ids) => (Array.isArray(ids) ? ids : []).slice(0, 500).map((id) => {
   if (String(id).startsWith("lib-")) { const f = botLibFile(String(id)); return f ? botLibTrack(f) : null; }
   const it = botLib.items.find((x) => x.id === id);
-  return it && it.status === "ready" && it.file ? { id: it.id, title: it.title, artist: it.artist || "", duration: it.duration || 0, file: path.join(BOT_FILES, it.file) } : null;
+  return it && it.status === "ready" && it.file ? botOwnTrack(it) : null;
 }).filter(Boolean);
+// (Sour Box) the cover of a song the bot plays, for Sour Player and the watch page. An <img> can't POST, and
+// it's only a cover, so this one is a plain GET (Sour Player TV gets covers the same way). The song's folder's
+// cover.jpg / folder.jpg / front.jpg, else the picture inside the file; made small once, kept in
+// /data/discord-bot/art and made again when the song's file changes. 404: there's no cover.
+const BOT_COVER_NAMES = ["cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.jpeg", "front.png", "album.jpg"];
+const botArtBusy = new Map(), botArtNone = new Map(); // id -> the source's time when nothing was found
+function botArtSource(id) {
+  if (id.startsWith("lib-")) { const f = botLibFile(id); return f ? { file: f, dir: path.dirname(f) } : null; }
+  const it = botLib.items.find((x) => x.id === id);
+  if (!it || !it.file) return null;
+  if (it.source) { // copied from the music library: its folder there may have the cover
+    const f = path.join(MUSIC, it.source);
+    if (!path.relative(MUSIC, f).startsWith("..") && fs.existsSync(f)) return { file: path.join(BOT_FILES, it.file), dir: path.dirname(f), also: f };
+  }
+  return { file: path.join(BOT_FILES, it.file), dir: "" }; // the bot's own files share one folder: only the picture inside
+}
+function botArt(id) {
+  if (botArtBusy.has(id)) return botArtBusy.get(id);
+  const job = (async () => {
+    const src = botArtSource(id);
+    if (!src || !fs.existsSync(src.file)) return null;
+    const out = path.join(BOT_ART, id + ".jpg"), changed = fs.statSync(src.file).mtimeMs;
+    try { if (fs.statSync(out).mtimeMs >= changed) return out; } catch {}
+    if (botArtNone.get(id) === changed) return null;
+    const inputs = [];
+    if (src.dir) {
+      try {
+        const names = fs.readdirSync(src.dir), lower = new Map(names.map((n) => [n.toLowerCase(), n]));
+        const hit = BOT_COVER_NAMES.find((n) => lower.has(n));
+        if (hit) inputs.push(path.join(src.dir, lower.get(hit)));
+      } catch {}
+    }
+    inputs.push(src.file);
+    if (src.also) inputs.push(src.also);
+    fs.mkdirSync(BOT_ART, { recursive: true });
+    const tmp = path.join(BOT_ART, id + ".part.jpg");
+    for (const input of inputs) {
+      const r = await run("ffmpeg", ["-y", "-v", "error", "-i", input, "-an", "-map", "0:v:0?", "-frames:v", "1", "-vf", "scale=w='min(500,iw)':h=-1", "-q:v", "4", tmp], { timeout: 60000 });
+      if (r.code === 0 && fs.existsSync(tmp) && fs.statSync(tmp).size > 0) { fs.renameSync(tmp, out); botArtNone.delete(id); return out; }
+      fs.rmSync(tmp, { force: true });
+    }
+    botArtNone.set(id, changed);
+    return null;
+  })().catch(() => null).finally(() => botArtBusy.delete(id));
+  botArtBusy.set(id, job);
+  return job;
+}
+async function botArtRoute(req, res, url) {
+  const id = String(url.searchParams.get("id") || "");
+  if (!/^[\w-]{1,40}$/.test(id)) return send(res, 400, { error: "bad id" });
+  const f = await botArt(id);
+  if (!f) return send(res, 404, { error: "no cover" }, "application/json", { "access-control-allow-origin": "*", "cache-control": "max-age=600" });
+  return send(res, 200, fs.readFileSync(f), "image/jpeg", { "access-control-allow-origin": "*", "cache-control": "public, max-age=86400" });
+}
 // songs the way Sour Player names them (path, artist, title) -> what the bot plays
 function botSongs(songs) {
   const out = [];
@@ -685,7 +754,8 @@ async function botLengths(items) {
   for (const it of items) if (!it.duration && n++ < 12) it.duration = await botDuration(it.file).catch(() => 0);
   return items;
 }
-// the Discord Bot tab's search of the music library: every word typed is in the song (title, artist or album)
+// Sour Box's search of the music library: every word typed is in the song (title, artist or album). (Sour Box)
+// each song also has its cover and an albumKey (the same for the songs of one album: Sour Box groups them).
 function botSearchLibrary(q) {
   const want = earsTokens(q).slice(0, 12);
   if (!want.length) return [];
@@ -706,7 +776,9 @@ function botSearchLibrary(q) {
     const same = `${t.join(" ")}|${a.join(" ")}|${al.join(" ")}`;
     if (seen.has(same)) continue;
     seen.add(same);
-    out.push({ s, id: botLibId(file), title: c.t, artist: c.a || c.aa || "", album });
+    const id = botLibId(file);
+    out.push({ s, id, title: c.t, artist: c.a || c.aa || "", album, albumArtist: c.aa || "", art: botArtUrl(id),
+      albumKey: crypto.createHash("sha1").update(`${path.dirname(file)}|${album}`).digest("hex").slice(0, 10) });
   }
   return out.sort((x, y) => y.s - x.s || x.title.localeCompare(y.title)).slice(0, 80).map(({ s, ...x }) => x);
 }
@@ -714,7 +786,7 @@ async function botDuration(file) {
   const r = await run("ffprobe", ["-v", "quiet", "-print_format", "json", "-show_format", file], { timeout: 30000 });
   try { return Math.round((Number(JSON.parse(r.out).format.duration) || 0) * 10) / 10; } catch { return 0; }
 }
-// "Copy to Discord bot" on songs, albums and playlists in Sour Player: the files are copied out of the library
+// "Copy to Sour Box" on songs, albums and playlists in Sour Player: the files are copied out of the library
 async function botCopySongs(songs, kind, who, playlistId) {
   kind = BOT_KINDS.includes(kind) ? kind : "music";
   const list = (Array.isArray(songs) ? songs : []).slice(0, 300);
@@ -792,7 +864,7 @@ function botFromYouTube(link, kind, title, who) {
   })();
   return it;
 }
-// a file from the Discord Bot tab (the request body is the file)
+// a file from the Sour Box page (the request body is the file)
 function botUpload(req, name, kind, who) {
   return new Promise((ok, fail) => {
     fs.mkdirSync(BOT_FILES, { recursive: true });
@@ -858,7 +930,7 @@ function botPlaylistSave(b, who) {
   return { ...botLibView(), playlist: pl.id };
 }
 // ---------- (3.17) "Hey Sour Box": spoken (and typed) commands for the Discord bot ----------
-// Switched on in Sour Player's Discord Bot tab. The bot then listens in its voice channel; its helper
+// Switched on in Sour Player's Sour Box page. The bot then listens in its voice channel; its helper
 // (sour-ears.py: Vosk, on this machine, nothing leaves the Umbrel and nothing is kept) turns what follows
 // "Sour Box" into text, and this part works out what was meant: play <a song> (the bot's own music first, then
 // the library), queue <a song>, pause, resume, skip, back, stop. Typed commands (/sourbox, or a message that
@@ -1072,11 +1144,11 @@ function earsFind(query, artist) {
   const consider = (s, make) => { if (s > 0 && (!best || s > best.s)) best = { s, make }; };
   for (const it of botLib.items) {
     if (it.kind !== "music" || it.status !== "ready" || !it.file) continue;
-    consider(score(it.title, it.artist) + 0.05, () => ({ id: it.id, title: it.title, artist: it.artist || "", duration: it.duration || 0, file: path.join(BOT_FILES, it.file) }));
+    consider(score(it.title, it.artist) + 0.05, () => botOwnTrack(it));
   }
   for (const [file, c] of Object.entries(libCache)) {
     if (!c || !c.t || c.karaoke) continue;
-    consider(score(c.t, c.a || c.aa), () => ({ id: botLibId(file), title: c.t, artist: c.a || c.aa || "", duration: 0, file }));
+    consider(score(c.t, c.a || c.aa), () => botLibTrack(file));
   }
   return best && best.s >= 0.6 ? { ...best.make(), score: best.s } : null;
 }
@@ -1148,12 +1220,13 @@ async function botHeard(m) {
     }
     if (!(bot.state && bot.state.voice)) {
       note("not in a voice channel");
-      return say("I'm not in a voice channel yet: put me in one from Sour Player (Discord Bot) first.");
+      return say("I'm not in a voice channel yet: put me in one from the Sour Box page first.");
     }
     if (cmd.cmd === "play") {
       const hit = cmd.hit || earsFindSaid(cmd.said);
       if (!hit) { note(`found nothing for "${cmd.said}"`); return say(`I couldn't find "${cmd.said}".`); }
-      const track = { id: hit.id, title: hit.title, artist: hit.artist, duration: hit.duration || await botDuration(hit.file).catch(() => 0), file: hit.file };
+      const { score: _score, ...track } = hit; // (Sour Box) with its album and cover
+      track.duration = hit.duration || await botDuration(hit.file).catch(() => 0);
       if (cmd.later) await botCall("enqueue", { items: [track], next: false });
       else await botCall("play", { items: [track], start: 0 });
       note(`${cmd.later ? "queued" : "played"} ${hit.title}${cmd.guessed ? " (its best guess)" : ""}`);
@@ -1173,7 +1246,7 @@ let WATCH_PAGE = "";
 try { WATCH_PAGE = fs.readFileSync(path.join(__dirname, "watch.html"), "utf8"); } catch { WATCH_PAGE = "<p>The watch page comes with Hermes Music 3.17.</p>"; }
 // ---------- (3.17.1) a song starts in the bot's voice channel: the link of its music video goes into that
 // channel's chat. The video is the one saved for the song (the same the video window shows); a song without
-// one is looked for once, the way the video manager does. Switched off in the Discord Bot tab.
+// one is looked for once, the way the video manager does. Switched off on the Sour Box page.
 const botLinks = { last: "", posted: false, note: "", looking: new Set() };
 const mdPlain = (s) => String(s || "").replace(/([\\*_~`|])/g, "\\$1");
 async function botSongStarted(item) {
@@ -1203,7 +1276,9 @@ function botNow() {
   const s = bot.state, m = s && s.music, cur = m && m.current;
   const out = { online: !!(s && s.online), channel: s && s.voice ? s.voice.channelName : null, current: null, position: 0, paused: true, video: null };
   if (!cur) return out;
-  out.current = { title: cur.title, artist: cur.artist || "", duration: cur.duration || 0 };
+  // (Sour Box) the album, and the cover next to the page (api/art, like api/video: also behind Discord's proxy)
+  out.current = { title: cur.title, artist: cur.artist || "", duration: cur.duration || 0, album: cur.album || "",
+    art: cur.art ? `api/art?id=${encodeURIComponent(cur.id)}` : "" };
   out.paused = !!m.paused;
   out.position = Math.round((m.position + (m.paused ? 0 : Math.min(5, Math.max(0, (Date.now() - (bot.stateAt || Date.now())) / 1000)))) * 100) / 100;
   const v = videos[songKey(cur.artist || "", cur.title)];
@@ -1214,6 +1289,7 @@ function watchRoute(req, res, p, url) {
   if (p === "/watch") { res.writeHead(302, { location: "/watch/" }); return res.end(); }
   if (p === "/watch/") return send(res, 200, WATCH_PAGE, "text/html; charset=utf-8", { "cache-control": "no-cache" });
   if (p === "/watch/api/now" || p === "/watch/.proxy/api/now") return send(res, 200, botNow(), "application/json", { "access-control-allow-origin": "*", "cache-control": "no-store" });
+  if (p === "/watch/api/art" || p === "/watch/.proxy/api/art") return botArtRoute(req, res, url);
   if (p === "/watch/api/video" || p === "/watch/.proxy/api/video") {
     const id = String(url.searchParams.get("id") || "");
     if (!/^[\w-]{11}$/.test(id)) return send(res, 400, { error: "bad video id" });
@@ -1259,8 +1335,9 @@ async function botDo(b) {
   }
 }
 async function botRoute(req, res, p, url) {
+  if (p === "/api/discord-bot/art" && req.method === "GET") return botArtRoute(req, res, url); // (Sour Box) covers: no sign-in
   if (req.method !== "POST") return send(res, 405, { error: "POST only" });
-  // a file from the Discord Bot tab: the body is the file, the headers say who sends it and its name
+  // a file from the Sour Box page: the body is the file, the headers say who sends it and its name
   if (p === "/api/discord-bot/upload") {
     const me = ownProfile(String(req.headers["x-sour-profile"] || ""), String(req.headers["x-sour-key"] || ""));
     if (!botAllowed(me)) { req.resume(); return send(res, 403, { error: NO_BOT }); }
@@ -7668,14 +7745,14 @@ tick();setInterval(tick,5000)</script>`, "text/html; charset=utf-8");
       admin: isAdmin(x), navidromeAdmin: !!x.admin, bot: botAllowed(x) }))
       .sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0)));
   }
-  if (post && p === "/api/config/sour-users/bot") { // let someone use the Discord bot (admins always can)
+  if (post && p === "/api/config/sour-users/bot") { // let someone use Sour Box, the Discord bot (admins always can)
     const b = await readBody(req);
     if (!adminOk(b, req)) return send(res, 403, { error: "admins only - sign in on the Config page" });
     const prof = profiles[String(b.id || "")];
     if (!prof || prof.mergedInto) return send(res, 404, { error: "no such profile" });
     prof.botAccess = !!b.allowed;
     saveProfiles();
-    adminLog("config", `${prof.botAccess ? "let" : "stopped"} ${prof.name} ${prof.botAccess ? "use" : "using"} the Discord bot`, (adminTokens.get(String(req.headers["x-hermes-admin"] || "")) || {}).user || null);
+    adminLog("config", `${prof.botAccess ? "let" : "stopped"} ${prof.name} ${prof.botAccess ? "use" : "using"} Sour Box`, (adminTokens.get(String(req.headers["x-hermes-admin"] || "")) || {}).user || null);
     return send(res, 200, { bot: botAllowed(prof) });
   }
   if (post && p === "/api/config/sour-users/admin") { // make someone a Sour Player admin by hand (or take it back)
@@ -7735,9 +7812,19 @@ tick();setInterval(tick,5000)</script>`, "text/html; charset=utf-8");
   }
   if (get && p === "/api/requests") {
     const pos = new Map(queueOrder().map((i, n) => [i.id, n + 1]));
-    const list = items.filter((i) => !i.parent).slice(-50).reverse().map(({ id, type, query, status, title, artist, note, created, priority, askedBy, profile, votes, candidates, listed, total, cut }) => {
+    const top = items.filter((i) => !i.parent).slice(-50).reverse();
+    // (Sour Player 0.17) a cover for each request: its own (Spotify, Apple, Deezer), else its first song's
+    const coverOf = (it) => (it && it.meta && it.meta.cover && !it.meta.ytCover ? String(it.meta.cover) : "");
+    const covers = new Map(top.map((i) => [i.id, coverOf(i)]));
+    const up = new Map(items.filter((k) => k.parent).map((k) => [k.id, k.parent])); // an artist's songs sit under its albums
+    for (const k of items) {
+      if (!k.parent) continue;
+      const head = covers.has(k.parent) ? k.parent : up.get(k.parent);
+      if (head && covers.get(head) === "") { const c = coverOf(k); if (c) covers.set(head, c); }
+    }
+    const list = top.map(({ id, type, query, status, title, artist, note, created, priority, askedBy, profile, votes, candidates, listed, total, cut }) => {
       const r = { id, type: type || "song", query, status, title, artist, note, created, priority: !!priority, by: askedBy, askedBy, profile, listed, total, cut: !!cut || undefined,
-        votes: (votes || []).length, voters: votes || [], pos: pos.get(id) };
+        votes: (votes || []).length, voters: votes || [], pos: pos.get(id), cover: covers.get(id) || "" };
       if (status === "ask" && candidates && candidates[0]) { // "Is this the song?"
         const c = candidates[0];
         r.ask = { title: c.title, artist: c.artist, album: c.album || "", cover: c.cover || "", left: candidates.length };

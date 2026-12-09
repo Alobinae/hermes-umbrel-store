@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Hermes Music's ears for the Discord bot ("Hey Sour Box, play ..."), 3.17.
+# Hermes Music's ears for Sour Box, the Discord bot ("Hey Sour Box, play ..."), 3.17.
 #
 # Speech to text with Vosk, on this machine: nothing is sent anywhere and nothing is kept. The bot hands over
 # what one person said (16 kHz, mono, 16-bit) one sentence at a time on stdin, and gets a line of JSON back on
