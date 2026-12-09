@@ -1836,7 +1836,7 @@ const spUrl = (uri) => { const m = String(uri || "").match(/track:([A-Za-z0-9]{2
 async function musicbrainz(p, maxWait = 20000) {
   await paced("MusicBrainz", 1100, maxWait); // it allows one request a second
   const res = await fetch(`https://musicbrainz.org/ws/2/${p}&fmt=json`, {
-    headers: { "user-agent": `HermesMusic/${process.env.HM_VERSION || "3"} ( https://github.com/Urmomnumber1/hermes-umbrel-store )`, accept: "application/json" },
+    headers: { "user-agent": `HermesMusic/${process.env.HM_VERSION || "3"} ( https://github.com/Alobinae/hermes-umbrel-store )`, accept: "application/json" },
     signal: AbortSignal.timeout(20000),
   });
   if (res.status === 503 || res.status === 429) { slowDown("MusicBrainz", 10); throw new Error("MusicBrainz is busy"); }
@@ -5278,7 +5278,43 @@ const WEB_DIR = "/data/sour-web";
 // here twice: the early copy for admins (their Sour Player says so with the sour_early cookie), the one from
 // before for everyone else. Sour Player 0.16.0 itself and everything older is never held back.
 const WEB_EARLY_DIR = "/data/sour-web-early";
-const RELEASES_URL = process.env.SOUR_RELEASES_URL || "https://api.github.com/repos/Urmomnumber1/feishin/releases";
+// (3.18) Sour Player moved to Alobinae/sour-apps (0.17 on, the app in apps/sour-player). Its releases are read
+// there first, and from the old fork Alobinae/feishin (0.16.x and older) when sour-apps has none that fit - or,
+// for the web app, none open for everyone yet, so the rings work across the move. SOUR_RELEASES_URL (tests:
+// one address, or the two with a comma between) stands in for them.
+const RELEASE_SOURCES = process.env.SOUR_RELEASES_URL ? process.env.SOUR_RELEASES_URL.split(",")
+  : ["https://api.github.com/repos/Alobinae/sour-apps/releases", "https://api.github.com/repos/Alobinae/feishin/releases"];
+const GITHUB_HEADERS = { "user-agent": "hermes-music" };
+// one list of each repo's newest 100 releases serves every lookup below (GitHub allows 60 questions an hour):
+// sour-apps' is asked again after 2 minutes, the old fork's (it hardly changes) after 10
+const releaseLists = new Map(); // base -> { at, list }
+async function releaseList(base, maxAge) {
+  const got = releaseLists.get(base);
+  if (got && Date.now() - got.at < maxAge) return got.list;
+  const r = await fetch(`${base}?per_page=100`, { headers: GITHUB_HEADERS, signal: AbortSignal.timeout(15000) });
+  // (404: a repo not there, or not public, yet - it has no releases)
+  const list = r.status === 404 ? [] : r.ok ? await r.json() : null;
+  if (!r.ok && r.status !== 404) throw new Error(`GitHub: HTTP ${r.status}`);
+  if (!Array.isArray(list)) throw new Error("GitHub sent no list");
+  releaseLists.set(base, { at: Date.now(), list });
+  return list;
+}
+// the releases `keep` takes, sour-apps' first; the old fork's are added (a tag in both counts once, as sour-apps
+// has it) when `enough` finds sour-apps' own not enough. When sour-apps can't be asked this throws, so nothing
+// goes back to an older version for that.
+async function sourReleases(keep, enough = (mine) => mine.length > 0) {
+  const mine = (await releaseList(RELEASE_SOURCES[0], 2 * 60000)).filter(keep);
+  if (RELEASE_SOURCES.length < 2 || enough(mine)) return mine;
+  let old;
+  try {
+    old = await releaseList(RELEASE_SOURCES[1], 10 * 60000);
+  } catch (e) {
+    console.warn("Sour Player releases on the old fork:", e.message);
+    old = releaseLists.get(RELEASE_SOURCES[1])?.list || []; // the last list that came is still good
+  }
+  const tags = new Set(mine.map((x) => x.tag_name));
+  return mine.concat(old.filter((x) => keep(x) && !tags.has(x.tag_name)));
+}
 const FIRST_STAGED = process.env.SOUR_FIRST_STAGED || "0.16.0";
 const WEB_CHECK_MS = Number(process.env.SOUR_WEB_CHECK_MS) || 5 * 60 * 1000;
 const verParts = (v) => (String(v).match(/\d+/g) || []).map(Number);
@@ -5341,11 +5377,10 @@ async function updateWebApp() {
   if (webChecking) return;
   webChecking = true;
   try {
-    const r = await fetch(`${RELEASES_URL}?per_page=20`, { headers: { "user-agent": "hermes-music" }, signal: AbortSignal.timeout(15000) });
-    const list = await r.json();
-    if (!Array.isArray(list)) return;
-    // the computer releases (v0.16.1...) carry the web build; newest first
-    const web = list.filter((x) => /^v\d/.test(x.tag_name || "") && !x.draft && !x.prerelease && (x.assets || []).some((a) => a.name === "sour-web.tar.gz"))
+    // the computer releases (v0.16.1...) carry the web build; newest first. (3.18: the old fork's too until one
+    // in sour-apps is open for everyone)
+    const isWeb = (x) => /^v\d/.test(x.tag_name || "") && !x.draft && !x.prerelease && (x.assets || []).some((a) => a.name === "sour-web.tar.gz");
+    const web = (await sourReleases(isWeb, (mine) => mine.some((x) => releaseOpen(x, mine))))
       .sort((a, b) => (verNewer(a.tag_name, b.tag_name) ? -1 : verNewer(b.tag_name, a.tag_name) ? 1 : 0));
     if (!web.length) return;
     const newest = web[0];
@@ -5433,8 +5468,11 @@ async function testList(version) {
   if (had && Date.now() - had.at < 10 * 60000) return had;
   let out = { at: Date.now(), items: [], publishedAt: 0, noWait: false };
   try {
-    const r = await fetch(`${RELEASES_URL}/tags/v${encodeURIComponent(version)}`, { headers: { "user-agent": "hermes-music" }, signal: AbortSignal.timeout(15000) });
-    const rel = r.ok ? await r.json() : null;
+    let rel = null; // (3.18) from sour-apps, else from the old fork
+    for (const base of RELEASE_SOURCES) {
+      const r = await fetch(`${base}/tags/v${encodeURIComponent(version)}`, { headers: GITHUB_HEADERS, signal: AbortSignal.timeout(15000) });
+      if (r.ok) { rel = await r.json(); break; }
+    }
     const m = rel && /<!--\s*test-log\s*([\s\S]*?)-->/.exec(String(rel.body || ""));
     const list = m ? JSON.parse(m[1]) : [];
     out = { at: Date.now(), publishedAt: rel ? new Date(rel.published_at).getTime() || 0 : 0, noWait: !!rel && NO_WAIT.test(String(rel.body || "")),
@@ -5487,6 +5525,7 @@ async function testLogRoute(req, res, p, get, post, url) {
 
 let androidApk = null; // newest Android release, looked up at most every 30 minutes
 let iphoneIpa = null; // (3.17.3) newest iPhone app (an .ipa for SideStore / AltStore), the same way
+const desktopFiles = new Map(); // (3.18) file name -> { at, url }: the computer installers of the page's download buttons
 const ONLINE_MS = 45000;
 const cleanColor = (v) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null);
 const cleanSongs = (list, n) => (Array.isArray(list) ? list : []).map(groupSong).filter(Boolean).slice(0, n);
@@ -5669,7 +5708,7 @@ async function mb(pathq) {
   const wait = Math.max(0, mbLast + 1100 - Date.now());
   if (wait) await new Promise((r) => setTimeout(r, wait));
   mbLast = Date.now();
-  const r = await fetch(`https://musicbrainz.org/ws/2/${pathq}`, { headers: { "user-agent": "HermesMusic/3.10 (Umbrel; github.com/Urmomnumber1/hermes-umbrel-store)" }, signal: AbortSignal.timeout(15000) });
+  const r = await fetch(`https://musicbrainz.org/ws/2/${pathq}`, { headers: { "user-agent": "HermesMusic/3.10 (Umbrel; github.com/Alobinae/hermes-umbrel-store)" }, signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error(`MusicBrainz ${r.status}`);
   return r.json();
 }
@@ -7482,11 +7521,11 @@ http.createServer(async (req, res) => {
   if (get && p === "/api/android.apk") { // the newest Sour Player for Android (the mobile-v... releases)
     try {
       if (!androidApk || Date.now() - androidApk.at > 30 * 60 * 1000) {
-        const r = await fetch("https://api.github.com/repos/Urmomnumber1/feishin/releases?per_page=30", { signal: AbortSignal.timeout(15000), headers: { "user-agent": "hermes-music" } });
-        const list = await r.json();
+        // (3.18) from sour-apps, else from the old fork (when GitHub doesn't answer, the last answer is still good)
+        const list = await sourReleases((rel) => String(rel.tag_name).startsWith("mobile-v") && (rel.assets || []).some((a) => a.name.endsWith(".apk")))
+          .catch((e) => { if (!androidApk) throw e; return []; });
         const build = (rel) => Number(((rel.assets || []).find((a) => a.name.endsWith(".apk")) || {}).name?.match(/-(\d+)\.apk$/)?.[1] || 0);
-        const best = (Array.isArray(list) ? list : []).filter((rel) => String(rel.tag_name).startsWith("mobile-v") && (rel.assets || []).some((a) => a.name.endsWith(".apk")))
-          .sort((a, b) => build(b) - build(a) || new Date(b.published_at) - new Date(a.published_at))[0];
+        const best = list.sort((a, b) => build(b) - build(a) || new Date(b.published_at) - new Date(a.published_at))[0];
         if (best) androidApk = { at: Date.now(), url: best.assets.find((a) => a.name.endsWith(".apk")).browser_download_url, version: best.tag_name.replace("mobile-v", "") };
       }
       if (!androidApk) return send(res, 404, { error: "no Android version yet" });
@@ -7500,10 +7539,6 @@ http.createServer(async (req, res) => {
   if (get && p === "/api/iphone.ipa") { // (3.17.3) the newest Sour Player for iPhone (the ios-v... releases)
     if (!iphoneIpa || Date.now() - iphoneIpa.at > 30 * 60 * 1000) {
       try {
-        // (100: iPhone builds come less often than the others, so the newest can be further down the list)
-        const r = await fetch(`${RELEASES_URL}?per_page=100`, { signal: AbortSignal.timeout(15000), headers: { "user-agent": "hermes-music" } });
-        if (!r.ok) throw new Error(`GitHub: HTTP ${r.status}`);
-        const list = await r.json();
         const ipaOf = (rel) => (rel.assets || []).find((a) => /^Sour-Player-[\d.]+\.ipa$/.test(a.name));
         const parts = (rel) => String(rel.tag_name).slice(5).split(".").map((n) => Number(n) || 0);
         const newer = (a, b) => {
@@ -7511,7 +7546,10 @@ http.createServer(async (req, res) => {
           for (let i = 0; i < Math.max(x.length, y.length); i++) if ((y[i] || 0) !== (x[i] || 0)) return (y[i] || 0) - (x[i] || 0);
           return new Date(b.published_at) - new Date(a.published_at);
         };
-        const best = (Array.isArray(list) ? list : []).filter((rel) => /^ios-v\d/.test(String(rel.tag_name)) && !rel.draft && ipaOf(rel)).sort(newer)[0];
+        // (3.18) from sour-apps, else from the old fork (both lists are 100 long: iPhone builds come less often
+        // than the others, so the newest can be further down)
+        const list = await sourReleases((rel) => /^ios-v\d/.test(String(rel.tag_name)) && !rel.draft && !!ipaOf(rel));
+        const best = list.sort(newer)[0];
         if (best) iphoneIpa = { at: Date.now(), size: ipaOf(best).size, url: ipaOf(best).browser_download_url, version: best.tag_name.slice(5) };
       } catch {
         // (the last answer that worked is still good)
@@ -7523,6 +7561,25 @@ http.createServer(async (req, res) => {
     res.writeHead(302, { location: iphoneIpa.url });
     return res.end();
   }
+  if (get && /^\/api\/download\/(Sour|Citrus)-Player-[\w.-]+$/.test(p)) { // (3.18) a computer installer by its name
+    // (Sour-Player-win-x64.exe...): from the newest computer release that has it, in sour-apps, else the old
+    // fork (the page's buttons work before the first sour-apps release, and for Macs, which have none there yet)
+    const name = p.slice("/api/download/".length);
+    let got = desktopFiles.get(name);
+    if (!got || Date.now() - got.at > 30 * 60 * 1000) {
+      try {
+        const fileOf = (rel) => (rel.assets || []).find((a) => a.name === name);
+        const list = await sourReleases((rel) => /^v\d/.test(String(rel.tag_name)) && !rel.draft && !rel.prerelease && !!fileOf(rel));
+        const best = list.sort((a, b) => (verNewer(a.tag_name, b.tag_name) ? -1 : verNewer(b.tag_name, a.tag_name) ? 1 : 0))[0];
+        if (best) desktopFiles.set(name, (got = { at: Date.now(), url: fileOf(best).browser_download_url }));
+      } catch {
+        if (!got) return send(res, 502, { error: "GitHub didn't answer, try again in a minute" });
+      }
+    }
+    if (!got) return send(res, 404, { error: `no ${name} yet` });
+    res.writeHead(302, { location: got.url });
+    return res.end();
+  }
   if (get && /^\/listen\/[\w-]+$/.test(p)) { // Discord's "Listen along" button: opens Sour Player on this computer
     const id = p.split("/")[2];
     const prof = profiles[id];
@@ -7530,7 +7587,7 @@ http.createServer(async (req, res) => {
     return send(res, 200, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Listen along with ${name}</title>
 <body style="font-family:system-ui;background:#151515;color:#eee;display:grid;place-items:center;height:100vh;margin:0;text-align:center">
 <div><h2>Listen along with ${name}</h2><p><a style="color:#f4d03f" href="sourplayer://listen/${id}">Open Sour Player</a></p>
-<p style="opacity:.6">No Sour Player yet? <a style="color:#aaa" href="https://github.com/Urmomnumber1/feishin/releases/latest">Get it here</a></p></div>
+<p style="opacity:.6">No Sour Player yet? <a style="color:#aaa" href="/">Get it here</a></p></div>
 <script>location.href="sourplayer://listen/${id}"</script></body>`, "text/html; charset=utf-8");
   }
   if (get && p === "/api/liner-notes") { // credits, label, date for an album (MusicBrainz)
@@ -7572,7 +7629,7 @@ tick();setInterval(tick,5000)</script>`, "text/html; charset=utf-8");
 <body style="font-family:system-ui;background:#151515;color:#eee;max-width:560px;margin:40px auto;padding:0 16px;line-height:1.5">
 <h1>🍋 Join us on Sour Player</h1><p>Sour Player is the music player our group uses: the same music library, Group Play, listening along with friends, and a lot more.</p>
 <ol><li>Ask an admin for a Navidrome account (your username and password).</li>
-<li>Download Sour Player: <a style="color:#f4d03f" href="https://github.com/Urmomnumber1/feishin/releases/latest">Windows, Mac or Linux</a>.</li>
+<li>Download Sour Player: <a style="color:#f4d03f" href="/">Windows, Mac, Linux or your phone</a> (the Hermes Music page, Instructions &gt; Download Sour Player).</li>
 <li>Open it, add the music server with the address an admin gives you, and sign in.</li>
 <li>In Settings, set Hermes Music to <code>http://${host}</code>.</li></ol><p>See you in Group Play!</p></body>`, "text/html; charset=utf-8");
   }

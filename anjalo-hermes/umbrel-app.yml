@@ -15,12 +15,12 @@ description: >-
   Everything runs on your Umbrel.
 releaseNotes: "The iPhone app is back on this page: Download Sour Player has an iPhone app button with the newest .ipa, to install with SideStore (My Apps > +). From 3.17.2: Spotify playlists with more than 100 songs: Spotify shows apps only the first 100 songs of a playlist. A playlist link now says so (\"first 100 of 968\"), and the whole playlist comes in another way: in the Spotify app on a computer click one of its songs, press Ctrl+A, then Ctrl+C, and paste into the request box of Sour Player 0.16.2 or of this page - one request for all of them, up to 2,000 songs. Asking again for songs that are all there says \"nothing new\" instead of \"Added\". A long list waits when Spotify or YouTube ask for a pause instead of failing song after song, and a song asked for in between does not wait behind it."
 developer: Anjalo
-website: https://github.com/Urmomnumber1/hermes-umbrel-store
+website: https://github.com/Alobinae/hermes-umbrel-store
 dependencies: []
-repo: https://github.com/Urmomnumber1/hermes-umbrel-store
-support: https://github.com/Urmomnumber1/hermes-umbrel-store/issues
+repo: https://github.com/Alobinae/hermes-umbrel-store
+support: https://github.com/Alobinae/hermes-umbrel-store/issues
 port: 3340
-icon: https://raw.githubusercontent.com/Urmomnumber1/hermes-umbrel-store/main/anjalo-hermes/icon.png
+icon: https://raw.githubusercontent.com/Alobinae/hermes-umbrel-store/main/anjalo-hermes/icon.png
 gallery: []
 path: ""
 submitter: Anjalo

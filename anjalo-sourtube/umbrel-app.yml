@@ -24,12 +24,12 @@ releaseNotes: >-
   Videos now always play in their original voice instead of an AI-translated one (Settings, Playback, to change it).
   Mix playlists open, and playlists play in order: Play all, a list beside the video, and the next video starts by itself.
 developer: Anjalo
-website: https://github.com/Urmomnumber1/umbrel-apps
+website: https://github.com/Alobinae/umbrel-apps
 dependencies: []
-repo: https://github.com/Urmomnumber1/umbrel-apps
-support: https://github.com/Urmomnumber1/hermes-umbrel-store/issues
+repo: https://github.com/Alobinae/umbrel-apps
+support: https://github.com/Alobinae/hermes-umbrel-store/issues
 port: 3418
-icon: https://raw.githubusercontent.com/Urmomnumber1/hermes-umbrel-store/main/anjalo-sourtube/icon.png
+icon: https://raw.githubusercontent.com/Alobinae/hermes-umbrel-store/main/anjalo-sourtube/icon.png
 gallery: []
 path: ""
 defaultUsername: ""
