@@ -5341,23 +5341,42 @@ const BUILTIN_ITEMS = [
   ["sidebar-pixel", "sidebar", "Pixel sidebar", 500],
 ].map(([id, slot, name, price, season]) => ({ id, slot, name, price, season: season || null }));
 const SHOP_SLOTS = ["decoration", "frame", "nameStyle", "banner", "effect", "bubble", "sidebar"];
-// the group fund: a tenth of every purchase; when it's full everyone gets the fund's look
-const FUND_GOAL = 3000, FUND_ITEM = { id: "group-crown", slot: "decoration", name: "Group crown (from the group fund)", price: 0, season: null };
-const inSeason = (it) => !it.season || (SEASONS[it.season] || []).includes(new Date().getMonth() + 1);
-const shopItems = () => [...BUILTIN_ITEMS, ...shopData.items.map((x) => ({ ...x, custom: true }))];
-const shopItem = (id) => (id === FUND_ITEM.id ? FUND_ITEM : shopItems().find((x) => x.id === id));
+// ---- (3.18, Sour Player 0.17) every look above is free, picked in Edit profile; the shop sells Game Styles ----
+// Game Styles are themes for the whole app, owned per account (p.owned "style-..."); the one in use is
+// p.equipped.style, so it follows the person to every device. Sour Player 0.10.2-0.16 keep working: to them
+// every look is already theirs and costs 0 points, and the old shop lists no Game Styles.
+// points back for looks bought before 3.18 (once, on the first start): "list-price" gives each person the shop
+// price of every look they own (gifts count for whoever got them), "none" gives nothing back
+const REFUND_POLICY = "list-price";
+const SEASONAL_ALL_YEAR = true; // seasonal looks (pumpkin, santa hat...) can be worn all year
+// the group crown (the old group fund's look) is everyone's; the party hat stays with accounts from before 0.10
+const FUND_GOAL = 3000, FUND_ITEM = { id: "group-crown", slot: "decoration", name: "Group crown", price: 0, season: null };
+const PARTY_HAT = { id: "party-hat", slot: "decoration", name: "Party hat", price: 0, season: null, early: true };
+// Game Styles for sale: { id: "style-<name>", name, price, about } (Sour Player draws them; the next update adds them)
+const STYLE_ITEMS = [];
+const inSeason = (it) => SEASONAL_ALL_YEAR || !it.season || (SEASONS[it.season] || []).includes(new Date().getMonth() + 1);
+const shopItems = () => [...BUILTIN_ITEMS, ...shopData.items.map((x) => ({ ...x, custom: true }))]; // the old shop's looks
+const lookItems = () => [...shopItems(), FUND_ITEM]; // every look anyone can wear (the party hat apart)
+const lookItem = (id) => (id === PARTY_HAT.id ? PARTY_HAT : lookItems().find((x) => x.id === id));
+const isEarly = (p) => !!(p && p.created && p.created < V10_CUTOFF);
+const lookAllowed = (p, it) => !!it && (it.id !== PARTY_HAT.id || isEarly(p));
+const isStyleId = (id) => typeof id === "string" && id.startsWith("style-");
+const styleItem = (id) => STYLE_ITEMS.find((x) => x.id === id);
+const ownedStyles = (p) => (Array.isArray(p.owned) ? p.owned : []).filter(isStyleId);
 const saveShop = () => fs.writeFileSync(SHOP_FILE, JSON.stringify(shopData));
 // today's picks and today's sale (the same for everyone, changes at midnight)
-function shopToday() {
+function picksToday(pool) {
   const day = dayKey();
   let h = 0; for (const c of day) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  const pool = shopItems().filter(inSeason);
   const picks = [];
   for (let i = 0; i < Math.min(6, pool.length); i++) { h = (h * 1103515245 + 12345) >>> 0; const it = pool[h % pool.length]; if (!picks.includes(it.id)) picks.push(it.id); }
   return { day, featured: picks, sale: picks[0] || null };
 }
+const shopToday = () => picksToday(shopItems().filter(inSeason)); // the old shop's "Today" (looks, all free)
+const stylesToday = () => picksToday(STYLE_ITEMS);
 const priceDropped = (it) => { const last = (social.lastBought || {})[it.id] || social.shopSince || 0; return !!last && Date.now() - last > 14 * 86400000; };
-const priceOf = (it) => (shopToday().sale === it.id ? Math.round(it.price * 0.7) : priceDropped(it) ? Math.round(it.price * 0.8) : it.price);
+// only Game Styles cost points (30% off on today's sale, 20% off when nobody bought one for 14 days)
+const priceOf = (it) => (!isStyleId(it.id) ? 0 : stylesToday().sale === it.id ? Math.round(it.price * 0.7) : priceDropped(it) ? Math.round(it.price * 0.8) : it.price);
 function wallet(p) {
   p.points = p.points && typeof p.points === "object" ? p.points : { balance: 0, today: { day: "", n: 0 }, log: [] };
   p.owned = Array.isArray(p.owned) ? p.owned : [];
@@ -5384,6 +5403,31 @@ function spendPoints(p, n, why) {
   profilesDirty = true;
   return true;
 }
+
+// (3.18) once: looks became free. Points come back for the looks people bought (REFUND_POLICY), nobody can
+// refund a look any more, wishes for looks go (wishlists are for Game Styles now), the group fund is over.
+// What people own and wear stays as it is.
+setTimeout(() => {
+  if (social.shop017) return;
+  const price = Object.fromEntries(shopItems().map((it) => [it.id, Number(it.price) || 0]));
+  let back = 0, people = 0;
+  for (const x of Object.values(profiles)) {
+    if (x.lastBuy) x.lastBuy = null;
+    if (Array.isArray(x.shopWish)) x.shopWish = x.shopWish.filter(isStyleId);
+    if (x.mergedInto || REFUND_POLICY !== "list-price" || !Array.isArray(x.owned)) continue;
+    const n = x.owned.filter((id) => !isStyleId(id)).reduce((sum, id) => sum + (price[id] || 0), 0);
+    if (n <= 0) continue;
+    const w = wallet(x);
+    w.balance += n;
+    w.log = [{ n, why: "points back: every look is free now", at: Date.now() }, ...w.log].slice(0, 60);
+    back += n; people++;
+  }
+  social.shop017 = Date.now();
+  if (!social.fundDone) social.fundDone = Date.now();
+  saveProfiles(); saveSocial();
+  adminLog("shop", `looks are free now: ${back} points back to ${people} people (${REFUND_POLICY})`, null);
+  console.log(`looks are free now: ${back} points back to ${people} people`);
+}, 3000);
 
 // ---- Sour Player 0.10.5 ----
 // admin activity log: covers, tags, video picks, lyrics timing, config, shop items, restores, approvals
@@ -5579,7 +5623,9 @@ function publicProfile(p, self = false) {
     // avatar decoration: only what they chose to wear (3.10.6: the party hat was on everyone from before
     // Sour Player 0.10 long after the launch; it stays theirs to wear from the shop)
     decoration: (p.equipped && p.equipped.decoration) || null,
-    looks: { ...(p.equipped || {}), decoration: undefined },
+    looks: { ...(p.equipped || {}), decoration: undefined, style: undefined },
+    // (3.18) the Game Style they use and the ones they have (their profile's showcase)
+    style: (p.equipped && p.equipped.style) || null, styles: hidden ? [] : ownedStyles(p),
     shopWish: hidden ? [] : (p.shopWish || []).slice(0, 30),
     listening: online && !priv.hideListening && p.listening ? p.listening : null, playing: online && !!p.playing,
     on: online && !priv.hideListening ? p.on || "computer" : null,
@@ -5610,7 +5656,10 @@ function publicProfile(p, self = false) {
   } else out.tv = null;
   if (!hidden && !priv.hideStats) out.stats = profileStats(p);
   if (self) { wallet(p); Object.assign(out, { points: p.points.balance, pointsToday: p.points.today.day === dayKey() ? p.points.today.n : 0, pointsCap: SHOP_DAILY_CAP,
-    pointsLog: p.points.log.slice(0, 30), owned: p.owned, partyHat: !!(p.created && p.created < V10_CUTOFF), gifts: (p.shopGifts || []).slice(0, 20) }); }
+    // (3.18) every look counts as owned (older Sour Players list them as "Wear"); looksFree and shopVersion tell
+    // Sour Player 0.17 this Hermes Music has free looks and Game Styles
+    pointsLog: p.points.log.slice(0, 30), owned: [...new Set([...p.owned, ...lookItems().map((x) => x.id)])], ownedStyles: ownedStyles(p),
+    looksFree: true, shopVersion: 2, partyHat: isEarly(p), gifts: (p.shopGifts || []).slice(0, 20) }); }
   if (self) Object.assign(out, { account: p.navidrome || null, visits: p.custom && p.custom.visits ? p.visits || [] : [], avatarHistory: (p.avatarHistory || []).map((h) => h.v), resume: p.lastPlayback || null, perks: perksOf(p.id) });
   return out;
 }
@@ -6320,12 +6369,21 @@ async function sourRoute(req, res, p, get, post, url) {
     socialDirty = true;
     return send(res, 200, { ok: true });
   }
-  if (p === "/api/shop" || p.startsWith("/api/shop/")) { // the Sour Shop
-    if (get && p === "/api/shop") {
+  if (p === "/api/shop" || p.startsWith("/api/shop/")) { // the Sour Shop (3.18: Game Styles; every look is free)
+    if (get && p === "/api/shop") { // what Sour Player 0.10.2-0.16 show: the looks, all free and all theirs
       if (!social.shopSince) { social.shopSince = Date.now(); socialDirty = true; } // price drops count from here
       const t = shopToday();
-      return send(res, 200, { items: shopItems().map((it) => ({ id: it.id, slot: it.slot, name: it.name, price: it.price, now: priceOf(it), season: it.season, available: inSeason(it), custom: !!it.custom, v: it.v || 0 })),
-        featured: t.featured, sale: t.sale, cap: SHOP_DAILY_CAP, dropped: shopItems().filter((x) => priceDropped(x)).map((x) => x.id), fund: { have: Math.min(social.fund || 0, FUND_GOAL), goal: FUND_GOAL, done: !!social.fundDone } });
+      return send(res, 200, { items: shopItems().map((it) => ({ id: it.id, slot: it.slot, name: it.name, price: 0, now: 0, season: it.season, available: true, custom: !!it.custom, v: it.v || 0 })),
+        featured: t.featured, sale: t.sale, cap: SHOP_DAILY_CAP, dropped: [], fund: { have: FUND_GOAL, goal: FUND_GOAL, done: true } });
+    }
+    if (get && p === "/api/shop/styles") { // (3.18) Sour Player 0.17's shop: Game Styles
+      if (!social.shopSince) { social.shopSince = Date.now(); socialDirty = true; }
+      const t = stylesToday();
+      return send(res, 200, { items: STYLE_ITEMS.map((it) => ({ id: it.id, name: it.name, about: it.about || "", price: it.price, now: priceOf(it), v: it.v || 0 })),
+        featured: t.featured, sale: t.sale, cap: SHOP_DAILY_CAP, dropped: STYLE_ITEMS.filter((x) => priceDropped(x)).map((x) => x.id), version: 2 });
+    }
+    if (get && p === "/api/shop/looks") { // (3.18) every look for Edit profile (the party hat: accounts from before 0.10)
+      return send(res, 200, { items: [...lookItems(), PARTY_HAT].map((it) => ({ id: it.id, slot: it.slot, name: it.name, season: it.season || null, custom: !!it.custom, early: !!it.early, v: it.v || 0 })), slots: SHOP_SLOTS });
     }
     if (get && (m = p.match(/^\/api\/shop\/items\/([\w-]+)\/image$/))) {
       const it = shopData.items.find((x) => x.id === m[1]);
@@ -6336,9 +6394,15 @@ async function sourRoute(req, res, p, get, post, url) {
     const me = ownProfile(String(b.profile || ""), b.key);
     if (!me) return send(res, 403, { error: "set up your profile first" });
     wallet(me);
-    if (p === "/api/shop/buy") { // buy for yourself, or as a gift (with a note) for a friend
-      const it = shopItem(String(b.item || ""));
-      if (!it || !inSeason(it)) return send(res, 404, { error: "that item isn't in the shop right now" });
+    const isLook = (id) => lookItems().some((x) => x.id === id);
+    if (p === "/api/shop/buy") { // a Game Style for yourself, or as a gift (with a note) for a friend
+      const id = String(b.item || "");
+      if (isLook(id)) { // older Sour Players "buy" a look: it's free and already theirs
+        if (b.to) return send(res, 409, { error: "every look is free now: your friend can wear it from Edit profile" });
+        return send(res, 200, { ok: true, points: me.points.balance, free: true });
+      }
+      const it = styleItem(id);
+      if (!it) return send(res, 404, { error: "that isn't in the shop right now" });
       const to = b.to ? profiles[String(b.to)] : me;
       if (!to || to.mergedInto) return send(res, 404, { error: "unknown friend" });
       wallet(to);
@@ -6346,47 +6410,50 @@ async function sourRoute(req, res, p, get, post, url) {
       const price = priceOf(it);
       if (!spendPoints(me, price, to === me ? it.name : `${it.name} for ${to.name}`)) return send(res, 402, { error: `you need ${price - me.points.balance} more points` });
       to.owned.push(it.id);
-      social.fund = (social.fund || 0) + Math.round(price / 10);
       (social.lastBought ??= {})[it.id] = Date.now();
-      if (social.fund >= FUND_GOAL && !social.fundDone) { // full: everyone gets the group crown
-        social.fundDone = Date.now();
-        for (const x of Object.values(profiles)) { wallet(x); if (!x.owned.includes(FUND_ITEM.id)) x.owned.push(FUND_ITEM.id); }
-        addActivity("fund", me, "filled the group fund - everyone got the Group crown", null);
-      }
       socialDirty = true;
       if (to === me) me.lastBuy = { item: it.id, price, at: Date.now() };
       else to.shopGifts = [{ from: me.name, fromId: me.id, item: it.id, note: clean1(b.note, 200), at: Date.now() }, ...(to.shopGifts || [])].slice(0, 30);
       profilesDirty = true;
       return send(res, 200, { ok: true, points: me.points.balance });
     }
-    if (p === "/api/shop/refund") { // changed your mind: within 10 minutes of buying
+    if (p === "/api/shop/refund") { // changed your mind: the last Game Style you bought, within 10 minutes
       const lb = me.lastBuy;
-      if (!lb || lb.item !== b.item || Date.now() - lb.at > 600000) return send(res, 409, { error: "refunds are only for the last thing you bought, within 10 minutes" });
+      if (!lb || lb.item !== b.item || !isStyleId(lb.item) || Date.now() - lb.at > 600000) return send(res, 409, { error: "refunds are only for the last thing you bought, within 10 minutes" });
       me.owned = me.owned.filter((x) => x !== lb.item);
-      for (const k of SHOP_SLOTS) if (me.equipped[k] === lb.item) delete me.equipped[k];
+      if (me.equipped.style === lb.item) delete me.equipped.style;
       me.points.balance += lb.price; me.points.log = [{ n: lb.price, why: "refund", at: Date.now() }, ...me.points.log].slice(0, 60);
       me.lastBuy = null; profilesDirty = true;
       return send(res, 200, { ok: true, points: me.points.balance });
     }
-    if (p === "/api/shop/equip") { // wear it (or take it off with item: null)
+    if (p === "/api/shop/equip") { // wear a look (or take it off with item: null); slot "style": use a Game Style
       const slot = String(b.slot || "");
-      if (!SHOP_SLOTS.includes(slot)) return send(res, 400, { error: "unknown slot" });
       const id = b.item ? String(b.item) : null;
-      if (id && !(me.owned.includes(id) || (id === "party-hat" && me.created && me.created < V10_CUTOFF))) return send(res, 403, { error: "you don't own that" });
+      if (slot === "style") {
+        if (id && !(isStyleId(id) && me.owned.includes(id))) return send(res, 403, { error: "you don't have that Game Style" });
+        if (id) me.equipped.style = id; else delete me.equipped.style;
+        profilesDirty = true;
+        return send(res, 200, { ok: true });
+      }
+      if (!SHOP_SLOTS.includes(slot)) return send(res, 400, { error: "unknown slot" });
+      const it = id ? lookItem(id) : null;
+      if (id && !lookAllowed(me, it)) return send(res, 403, { error: "you don't own that" });
+      if (it && it.slot !== slot) return send(res, 400, { error: `${it.name} doesn't go there` });
       if (id) me.equipped[slot] = id; else if (slot === "decoration") me.equipped.decoration = ""; else delete me.equipped[slot];
       profilesDirty = true;
       return send(res, 200, { ok: true });
     }
-    if (p === "/api/shop/wish") { // a wishlist friends can see (birthday gifts made easy)
+    if (p === "/api/shop/wish") { // a wishlist of Game Styles friends can see (birthday gifts made easy)
       const id = String(b.item || "");
-      if (!shopItem(id)) return send(res, 404, { error: "unknown item" });
-      const list = me.shopWish || [];
+      if (isLook(id)) return send(res, 409, { error: "every look is free now: wear it from Edit profile" });
+      if (!styleItem(id)) return send(res, 404, { error: "unknown item" });
+      const list = (me.shopWish || []).filter(isStyleId);
       me.shopWish = list.includes(id) ? list.filter((x) => x !== id) : [...list, id].slice(-30);
       profilesDirty = true;
       return send(res, 200, { wish: me.shopWish });
     }
     if (p === "/api/shop/gifts/seen") { me.shopGifts = (me.shopGifts || []).map((g) => ({ ...g, seen: true })); profilesDirty = true; return send(res, 200, { ok: true }); }
-    if (p === "/api/shop/items") { // admins: add, price or remove items (custom ones carry a picture)
+    if (p === "/api/shop/items") { // admins: add or remove looks of their own (a picture), free for everyone
       if (!isAdmin(me)) return send(res, 403, { error: "admins only" });
       if (b.remove) {
         const it = shopData.items.find((x) => x.id === b.remove);
@@ -6397,12 +6464,11 @@ async function sourRoute(req, res, p, get, post, url) {
       }
       const name = clean1(b.name, 40).trim();
       const slot = SHOP_SLOTS.includes(b.slot) ? b.slot : "decoration";
-      const price = Math.max(10, Math.min(100000, Math.round(Number(b.price) || 0)));
       const img = decodeImage(b.image, 400000);
       if (!name || !img) return send(res, 400, { error: "give it a name and a PNG, JPEG, WebP or GIF picture (up to 400 KB)" });
       const id = "c-" + crypto.randomUUID().slice(0, 8);
-      adminLog("shop", `added "${name}" to the shop (${price} points)`, me.name);
-      shopData.items.push({ id, slot, name, price, season: SEASONS[b.season] ? b.season : null, image: storeImage(`shop-${id}`, img, null), v: Date.now() });
+      adminLog("shop", `added the look "${name}" for everyone`, me.name);
+      shopData.items.push({ id, slot, name, price: 0, season: SEASONS[b.season] ? b.season : null, image: storeImage(`shop-${id}`, img, null), v: Date.now() });
       saveShop();
       return send(res, 200, { ok: true, id });
     }
@@ -6605,6 +6671,23 @@ async function sourRoute(req, res, p, get, post, url) {
       prof[kind] = storeImage(`${prof.id}-${kind}`, img, prof[kind]);
       saveProfiles();
       return send(res, 200, mine());
+    }
+    // (3.18) Edit profile saves the looks and the Game Style with everything else: looks { slot: id or null },
+    // style: an owned "style-..." or null. Checked before anything is saved.
+    const looks = b.looks && typeof b.looks === "object" && !Array.isArray(b.looks) ? b.looks : null;
+    if (looks) for (const slot of SHOP_SLOTS) {
+      const id = looks[slot] ? String(looks[slot]) : null, it = id ? lookItem(id) : null;
+      if (id && !(it && it.slot === slot && lookAllowed(prof, it))) return send(res, 400, { error: `that look (${id}) isn't available` });
+    }
+    if (b.style && !(isStyleId(b.style) && wallet(prof) && prof.owned.includes(b.style))) return send(res, 400, { error: "that Game Style isn't yours yet" });
+    if (looks || b.style !== undefined) {
+      wallet(prof);
+      if (looks) for (const slot of SHOP_SLOTS) {
+        if (!(slot in looks)) continue;
+        if (looks[slot]) prof.equipped[slot] = String(looks[slot]);
+        else if (slot === "decoration") prof.equipped.decoration = ""; else delete prof.equipped[slot];
+      }
+      if (b.style) prof.equipped.style = b.style; else if (b.style !== undefined) delete prof.equipped.style;
     }
     if (typeof b.name === "string" && b.name.trim()) prof.name = clean1(b.name, 40).trim();
     if (typeof b.bio === "string") prof.bio = clean1(b.bio, 500);
