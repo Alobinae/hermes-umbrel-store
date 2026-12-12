@@ -178,11 +178,10 @@ input[type=checkbox]{accent-color:var(--acc);width:16px;height:16px}
               <a id="dl-win" href="api/download/Sour-Player-win-x64.exe">Windows<small>Sour-Player-win-x64.exe</small></a>
               <a id="dl-appimage" href="api/download/Sour-Player-linux-x86_64.AppImage">Linux (any)<small>AppImage</small></a>
               <a id="dl-deb" href="api/download/Sour-Player-linux-amd64.deb">Linux (Ubuntu / Mint / Debian)<small>.deb</small></a>
-              <a id="dl-mac" href="api/download/Sour-Player-mac-arm64.dmg">Mac (Apple chip, 2020+)<small>.dmg - test</small></a>
+              <a id="dl-mac" href="api/download/Sour-Player-mac-universal.dmg">Mac<small>.dmg - new</small></a>
               <a id="dl-ipa" href="api/iphone.ipa">iPhone app<small id="dl-ipa-v">.ipa for SideStore</small></a>
               <a id="dl-iphone" href="app/">iPhone / iPad without SideStore<small>open, then Add to Home Screen</small></a>
               <a id="dl-android" href="api/android.apk">Android phone<small id="dl-android-v">.apk</small></a>
-              <a id="dl-mac-intel" href="api/download/Sour-Player-mac-x64.dmg">Mac (Intel)<small>.dmg - test</small></a>
             </div>
             <ol>
               <li><b>Not sure which you have?</b> If your computer has a Start button with the Windows logo, pick <b>Windows</b>. Almost every PC and laptop from a shop runs Windows. Linux is something you would have installed on purpose.</li>
@@ -190,6 +189,7 @@ input[type=checkbox]{accent-color:var(--acc);width:16px;height:16px}
               <li><b>iPhone, the real app (SideStore):</b> lock screen controls, background playback and offline songs work best here. Set up SideStore once (sidestore.io). Then in <b>Safari</b> tap <b>iPhone app</b> above to download the newest .ipa, and in SideStore go to <b>My Apps</b> &gt; <b>+</b> and pick it from Downloads. Or in SideStore go to <b>Sources</b> &gt; <b>+</b>, add <code id="dl-sidestore">https://raw.githubusercontent.com/Alobinae/feishin/hermes-music-video/mobile/sidestore.json</code> and install <b>Sour Player</b> from it: new versions then show up as updates there.</li>
               <li><b>iPhone / iPad without SideStore:</b> the web version. Open this page in <b>Safari</b> and tap <b>iPhone / iPad without SideStore</b>. Then tap the <b>Share</b> button &gt; <b>Add to Home Screen</b>. Sour Player gets its own icon and opens full screen; sign in to your music server once. It updates by itself.</li>
               <li><b>Android:</b> open this page on your phone and tap <b>Android phone</b>, then open the downloaded file (allow installing from your browser when Android asks). It updates itself after that. <b>Still on the old app (0.2 or older)?</b> Uninstall it first: 0.10.6 is signed with a new key, so Android won't install it over the old one (you'll sign in once more).</li>
+              <li><b>Mac:</b> open the downloaded .dmg and drag Sour Player into Applications. The first time, <b>right-click</b> it there and choose <b>Open</b>, then Open again (Apple doesn't know the app; after that it opens normally). One download works on every Mac.</li>
               <li><b>Linux AppImage:</b> right-click it &gt; Properties &gt; allow running as a program (or <code>chmod +x</code>), then open it. <b>.deb:</b> double-click it, or <code>sudo apt install ./Sour-Player-linux-amd64.deb</code>.</li>
               <li>In Sour Player: add your music server (Navidrome), then <b>Settings &gt; General &gt; Music videos</b> &gt; Hermes Music address: <code id="dl-addr">this page&#39;s address</code>.</li>
               <li>It updates itself: when a new version is ready, an <b>Update</b> button shows up in the player bar.</li>
@@ -838,7 +838,7 @@ $("f").onsubmit = async (e) => {
   if (/Android/i.test(ua)) { pick = "dl-android"; text = "This is an <b>Android</b> phone - use the highlighted button."; }
   else if (/iPhone|iPad/i.test(ua)) { pick = "dl-ipa"; text = "This is an <b>iPhone or iPad</b> - the highlighted <b>iPhone app</b> installs with SideStore (steps below). No SideStore? <b>iPhone / iPad without SideStore</b> in Safari, then Share &gt; <b>Add to Home Screen</b>."; }
   else if (/Windows/i.test(ua)) { pick = "dl-win"; text = "This computer runs <b>Windows</b> - use the highlighted button."; }
-  else if (/Mac OS X|Macintosh/i.test(ua)) { pick = "dl-mac"; text = "This is a <b>Mac</b> - the Mac version is new: the first time, right-click Sour Player and choose Open (it isn't signed by Apple). Older Intel Macs use the Intel download."; }
+  else if (/Mac OS X|Macintosh/i.test(ua)) { pick = "dl-mac"; text = "This is a <b>Mac</b> - use the highlighted button. The first time, right-click Sour Player and choose Open (it isn't signed by Apple)."; }
   else if (/Ubuntu|Debian|Mint/i.test(ua)) { pick = "dl-deb"; text = "This computer runs <b>Linux</b> - use the highlighted button."; }
   else if (/Linux/i.test(ua)) { pick = "dl-appimage"; text = "This computer runs <b>Linux</b> - use the highlighted button."; }
   guess.innerHTML = text;
