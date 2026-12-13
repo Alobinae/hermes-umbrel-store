@@ -10,6 +10,17 @@ const { AsyncLocalStorage } = require("async_hooks");
 const crypto = require("crypto");
 
 const PORT = 3000;
+// (3.18) this version changes people's saved data once (points back for shop looks, song versions kept per
+// music account): a copy of those files as they were, made before anything here reads or writes them
+try {
+  const KEEP = "/data/backup-pre-3.18";
+  if (!fs.existsSync(KEEP) && fs.existsSync("/data/profiles.json")) {
+    fs.mkdirSync(KEEP, { recursive: true });
+    for (const f of ["profiles.json", "social.json", "versions.json", "version-plays.json", "version-favs.json"]) {
+      if (fs.existsSync("/data/" + f)) fs.copyFileSync("/data/" + f, KEEP + "/" + f);
+    }
+  }
+} catch (e) { console.warn("backup before 3.18:", e.message); }
 const DB = "/data/requests.json";
 const CFG = "/data/config.json";
 const LIBCACHE = "/data/library-cache.json";
@@ -5681,6 +5692,10 @@ setTimeout(() => {
     if (x.lastBuy) x.lastBuy = null;
     if (Array.isArray(x.shopWish)) x.shopWish = x.shopWish.filter(isStyleId);
     if (x.mergedInto || REFUND_POLICY !== "list-price" || !Array.isArray(x.owned)) continue;
+    // counted once per profile, and remembered in the same file as the balances: a stop between the two
+    // saves below can't pay anyone twice at the next start
+    if (x.refund017) continue;
+    x.refund017 = Date.now();
     const gifts = Array.isArray(x.shopGifts) ? x.shopGifts : [];
     for (const id of new Set(x.owned.filter((id) => !isStyleId(id)))) {
       if (!price[id]) continue;
@@ -7580,7 +7595,13 @@ http.createServer(async (req, res) => {
     let got = desktopFiles.get(name);
     if (!got || Date.now() - got.at > 30 * 60 * 1000) {
       try {
-        const fileOf = (rel) => (rel.assets || []).find((a) => a.name === name);
+        // Macs: 0.17 has one .dmg for every Mac, the releases before it one for Apple chips and one for Intel.
+        // Until a release has the new file its button gives the Apple-chip one, and the old names give the
+        // new file once it is there (so nobody is handed an old app by an old link).
+        const names = /-mac-universal\.dmg$/.test(name) ? [name, name.replace("-mac-universal", "-mac-arm64")]
+          : /-mac-(x64|arm64)\.dmg$/.test(name) ? [name.replace(/-mac-(x64|arm64)/, "-mac-universal"), name]
+          : [name];
+        const fileOf = (rel) => names.map((n) => (rel.assets || []).find((a) => a.name === n)).find(Boolean);
         const list = await sourReleases((rel) => /^v\d/.test(String(rel.tag_name)) && !rel.draft && !rel.prerelease && !!fileOf(rel));
         const best = list.sort((a, b) => (verNewer(a.tag_name, b.tag_name) ? -1 : verNewer(b.tag_name, a.tag_name) ? 1 : 0))[0];
         if (best) desktopFiles.set(name, (got = { at: Date.now(), url: fileOf(best).browser_download_url }));
