@@ -323,6 +323,7 @@ async function scanLibrary() {
           libCache[file] = c; // remembered right away, so a restart mid-scan doesn't start over
           if (++sinceSave >= 500) { sinceSave = 0; fs.promises.writeFile(LIBCACHE, JSON.stringify(libCache)).catch(() => {}); }
         }
+        c.s = st.size; // (3.19) to find a song by its size (quiet songs)
         fresh[file] = c;
         addKeys(keys, c);
         addKeys(library.keys, c); // usable for the duplicate check while the scan is still running
@@ -3346,17 +3347,31 @@ function prepareVideo(id) {
   return { status: "preparing" };
 }
 // a file with seeking (Range requests), for <audio> and <video>
+// "bytes=a-b", "bytes=a-" or "bytes=-n" -> { start, end }; null when the range can't be served (416);
+// undefined when there's no range (the whole file)
+function rangeOf(header, size) {
+  const m = String(header || "").match(/bytes=(\d*)-(\d*)/);
+  if (!m || (!m[1] && !m[2])) return undefined;
+  if (!m[1]) { // the last n bytes
+    const n = Number(m[2]);
+    return n > 0 && size > 0 ? { start: Math.max(0, size - n), end: size - 1 } : null;
+  }
+  const start = Number(m[1]), end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  return start < size && start <= end ? { start, end } : null;
+}
 function sendRanged(req, res, file, type) {
-  const size = fs.statSync(file).size, range = String(req.headers.range || "").match(/bytes=(\d*)-(\d*)/);
+  let size;
+  try { size = fs.statSync(file).size; } catch { return send(res, 404, { error: "not found" }, "application/json", { "access-control-allow-origin": "*" }); }
   const head = { "content-type": type, "accept-ranges": "bytes", "access-control-allow-origin": "*", "cache-control": "private, max-age=86400" };
-  if (range && (range[1] || range[2])) {
-    const start = range[1] ? Math.min(Number(range[1]), size - 1) : Math.max(0, size - Number(range[2]));
-    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
-    res.writeHead(206, { ...head, "content-range": `bytes ${start}-${end}/${size}`, "content-length": end - start + 1 });
-    return fs.createReadStream(file, { start, end }).pipe(res);
+  const stream = (opts) => { const s = fs.createReadStream(file, opts); s.on("error", () => res.destroy()); return s.pipe(res); };
+  const r = rangeOf(req.headers.range, size);
+  if (r === null) { res.writeHead(416, { "access-control-allow-origin": "*", "content-range": `bytes */${size}` }); return res.end(); }
+  if (r) {
+    res.writeHead(206, { ...head, "content-range": `bytes ${r.start}-${r.end}/${size}`, "content-length": r.end - r.start + 1 });
+    return stream({ start: r.start, end: r.end });
   }
   res.writeHead(200, { ...head, "content-length": size });
-  return fs.createReadStream(file).pipe(res);
+  return stream();
 }
 // ---------- quiet songs (3.19): Sour Player 0.17 can make quiet songs louder ----------
 // A phone can't play a song louder than full volume, so Hermes Music measures how loud each song is (LUFS and
@@ -3442,8 +3457,32 @@ function realMusicFile(file) {
     return st.isFile() ? { file: real, st } : null;
   } catch { return null; }
 }
+// is the music folder there (and not empty)? Checked at most once a minute
+let musicSeenAt = 0, musicSeenOk = false, musicWarned = 0;
+function musicSeen() {
+  if (Date.now() - musicSeenAt < 60000) return musicSeenOk;
+  musicSeenAt = Date.now();
+  try { musicSeenOk = fs.readdirSync(MUSIC).some((f) => !f.startsWith(".")); } catch { musicSeenOk = false; }
+  return musicSeenOk;
+}
+// the library's files by size, made again when a library scan finishes (libCache is then a new object)
+let sizesOf = null, sizes = new Map();
+function libBySize(size) {
+  if (sizesOf !== libCache) {
+    sizesOf = libCache;
+    sizes = new Map();
+    for (const e of Object.entries(libCache)) if (e[1].s) { const l = sizes.get(e[1].s); if (l) l.push(e); else sizes.set(e[1].s, [e]); }
+  }
+  return sizes.get(size) || [];
+}
+// ffmpeg couldn't start (still installing): try again later, it's not the song's fault
+const loudLater = (r) => r.code === -1 || r.code === 127 || /ENOENT/.test(r.err || "");
+let loudRetry = null;
+function loudRetryLater() {
+  if (!loudRetry) loudRetry = setTimeout(() => { loudRetry = null; measureNext(); startLoudRenders(); }, 30000);
+}
 // where a song's file is: { file, st }, { gone: true } when Navidrome or /music don't have it, or null when
-// Hermes Music couldn't ask (no login, Navidrome away): asked again next time
+// Hermes Music couldn't ask (no login, Navidrome away, no music folder): asked again next time
 async function findLoudSong(id, credential) {
   const known = loudDb.paths[id] && realMusicFile(loudDb.paths[id]);
   if (known) return known;
@@ -3466,11 +3505,15 @@ async function findLoudSong(id, credential) {
   for (const f of size ? cands : cands.slice(0, 1)) { const h = realMusicFile(f); if (fits(h)) { hit = h; break; } }
   if (!hit && size && song.title) { // Navidrome makes the path up unless "report real path" is on: the same title and size then
     const t = normAny(song.title);
-    for (const [f, c] of Object.entries(libCache)) {
+    for (const [f, c] of libBySize(size)) {
       if (!c.t || normAny(c.t) !== t) continue;
       const h = realMusicFile(f);
       if (fits(h)) { hit = h; break; }
     }
+  }
+  if (!hit && !musicSeen()) { // not the song's fault: asked again later
+    if (Date.now() - musicWarned > 3600000) { musicWarned = Date.now(); console.warn(`quiet songs: can't find songs, ${MUSIC} is missing or empty (is the music folder mounted?)`); }
+    return null;
   }
   if (!hit) return { gone: true };
   loudDb.paths[id] = hit.file;
@@ -3495,9 +3538,11 @@ function queueLoudness(ids, credential) {
 }
 async function measureNext() {
   if (loudBusy || !loudQueue.size) return;
+  if (!ready()) return loudRetryLater(); // ffmpeg still installing
   const [id, credential] = loudQueue.entries().next().value;
   loudQueue.delete(id);
   loudBusy = true;
+  let later = false;
   try {
     const hit = loudFresh(id) ? null : await findLoudSong(id, credential);
     if (hit && hit.gone) { loudDb.failed[id] = Date.now(); loudDirty = true; }
@@ -3505,31 +3550,34 @@ async function measureNext() {
       const args = ["-hide_banner", "-nostats", "-nostdin", "-i", hit.file, "-map", "0:a:0", "-af", "ebur128=framelog=quiet:peak=true", "-f", "null", "-"];
       const r = await (NICE ? run(NICE, ["-n", "10", "ffmpeg", ...args], { timeout: 120000 }) : run("ffmpeg", args, { timeout: 120000 }));
       const m = r.code === 0 ? ebur128Of(r.err) : null;
-      if (m) { loudDb.songs[id] = { ...m, size: hit.st.size, m: hit.st.mtimeMs }; delete loudDb.failed[id]; }
-      else { loudDb.failed[id] = Date.now(); console.warn(`loudness: couldn't measure ${path.relative(MUSIC, hit.file)}`); }
-      loudDirty = true;
+      if (m) { loudDb.songs[id] = { ...m, size: hit.st.size, m: hit.st.mtimeMs }; delete loudDb.failed[id]; loudDirty = true; }
+      else if (loudLater(r)) { later = true; if (!loudQueue.has(id)) loudQueue.set(id, credential); }
+      else { loudDb.failed[id] = Date.now(); loudDirty = true; console.warn(`loudness: couldn't measure ${path.relative(MUSIC, hit.file)}`); }
     }
   } catch (e) { console.warn("loudness:", e.message); }
   loudBusy = false;
-  setImmediate(measureNext);
+  if (later) loudRetryLater();
+  else setImmediate(measureNext);
 }
-// GET /api/loudness?ids=a,b,c -> { songs: { id: { lufs, peak } | null } } (null: not measured yet)
+// GET /api/loudness?ids=a,b,c&u=..&t=..&s=.. -> { songs: { id: { lufs, peak } | null }, music: true|false }
+// (null: not measured yet, or not a song id; music false: Hermes Music can't see its music folder)
 function loudnessRoute(req, res, url) {
   const ids = [...new Set(String(url.searchParams.get("ids") || "").split(",").map((x) => x.trim()).filter(Boolean))];
   if (ids.length > 200) return send(res, 400, { error: "200 songs at a time at most" });
-  if (ids.some((id) => !LOUD_ID.test(id))) return send(res, 400, { error: "that isn't a song id" });
-  const credential = loudCredential(url.searchParams);
-  const songs = {}, ask = [];
+  const credential = loudCredential(url.searchParams), music = musicSeen();
+  const songs = Object.create(null), ask = [];
   for (const id of ids) {
+    songs[id] = null;
+    if (!LOUD_ID.test(id)) continue; // a bad id is just unknown, the rest still get answers
     songs[id] = loudFresh(id);
-    if (songs[id] || Date.now() - (loudDb.failed[id] || 0) < LOUD_DAY) continue;
+    if (songs[id] || !music || Date.now() - (loudDb.failed[id] || 0) < LOUD_DAY) continue;
     if (credential || loudDb.paths[id]) ask.push(id); // without a login an unknown song can't be found
   }
   if (ask.length) queueLoudness(ask, credential);
-  return send(res, 200, { songs }, "application/json", { "cache-control": "no-store" });
+  return send(res, 200, { songs, music }, "application/json", { "cache-control": "no-store" });
 }
 // louder copies: two made at a time, the rest wait their turn
-const loudJobs = new Map(); // copy name -> { id, db, src, file, running }
+const loudJobs = new Map(); // copy name -> { id, db, src, file, running, asked }
 const loudWaiting = []; // copy names, in order
 const loudFailed = new Map(); // "id~db" -> { error, at }: not tried again for an hour
 const loudStarts = new Map(); // ip -> when it started copies (20 a minute, so one phone can't fill the queue)
@@ -3544,9 +3592,27 @@ function trimLoudCache() {
   let total = files.reduce((n, f) => n + f.size, 0);
   for (const f of files.sort((a, b) => a.used - b.used)) { if (total <= cap) break; fs.rmSync(f.p, { force: true }); total -= f.size; }
 }
-async function renderLoud(job) { // null when the copy is ready, else what went wrong
+// where a copy waits: asked to play now -> first in line; a prefetch -> last (a waiting one stays where it is)
+function loudQueueMove(waiting, name, pre) {
+  const i = waiting.indexOf(name);
+  if (pre) { if (i < 0) waiting.push(name); return; }
+  if (i >= 0) waiting.splice(i, 1);
+  waiting.unshift(name);
+}
+// copies nobody asked about for a minute aren't made (the app stopped waiting for them)
+function loudDropStale(waiting, jobs, now) {
+  for (let i = waiting.length - 1; i >= 0; i--) {
+    const job = jobs.get(waiting[i]);
+    if (job && !job.running && now - job.asked <= 60000) continue;
+    if (job && !job.running) jobs.delete(waiting[i]);
+    waiting.splice(i, 1);
+  }
+}
+const LOUD_LATER = "later";
+async function renderLoud(job) { // null when the copy is ready, LOUD_LATER when ffmpeg couldn't start, else what went wrong
   const part = job.file + ".part"; // renamed only when complete, so half a file is never served
   const r = await run("ffmpeg", loudArgs(job.src, job.db, part), { timeout: 10 * 60000 });
+  if (loudLater(r)) { fs.rmSync(part, { force: true }); return LOUD_LATER; }
   let ok = false;
   try { ok = r.code === 0 && fs.statSync(part).size > 1000; } catch {}
   if (!ok) {
@@ -3557,6 +3623,8 @@ async function renderLoud(job) { // null when the copy is ready, else what went 
   return null;
 }
 function startLoudRenders() {
+  loudDropStale(loudWaiting, loudJobs, Date.now());
+  if (!ready()) { if (loudWaiting.length) loudRetryLater(); return; } // ffmpeg still installing
   while (loudRunning < 2 && loudWaiting.length) {
     const name = loudWaiting.shift(), job = loudJobs.get(name);
     if (!job) continue;
@@ -3564,6 +3632,8 @@ function startLoudRenders() {
     job.running = true;
     renderLoud(job).catch((e) => e.message || "failed").then((error) => {
       loudRunning--;
+      job.running = false;
+      if (error === LOUD_LATER) { loudWaiting.unshift(name); loudRetryLater(); return; } // its turn comes again
       loudJobs.delete(name);
       if (error) { loudFailed.set(`${job.id}~${job.db}`, { error, at: Date.now() }); console.warn(`loud copy ${job.id} +${job.db} dB: ${error}`); }
       else trimLoudCache();
@@ -3571,13 +3641,16 @@ function startLoudRenders() {
     });
   }
 }
-// GET /api/loud/<id>?db=6 -> the louder copy (with seeking), or 202 { wait } while it's being made
+// GET /api/loud/<id>?db=6&u=..&t=..&s=.. -> the louder copy (with seeking), or 202 { wait } while it's being made.
+// &pre=1: only a prefetch (made after the songs someone is waiting for)
 async function loudRoute(req, res, id, url) {
-  const db = loudDbOf(url.searchParams.get("db"));
+  const db = loudDbOf(url.searchParams.get("db")), pre = url.searchParams.get("pre") === "1";
   if (!LOUD_ID.test(id) || db === null) return send(res, 400, { error: "needs a song id and db from 1 to 15 (in half steps)" });
+  if (Date.now() - (loudDb.failed[id] || 0) < LOUD_DAY) return send(res, 404, { error: "song not found" }); // no need to ask Navidrome again
   const failed = loudFailed.get(`${id}~${db}`);
   if (failed && Date.now() - failed.at < 3600000) return send(res, 404, { error: failed.error });
   const hit = await findLoudSong(id, loudCredential(url.searchParams));
+  if (hit && hit.gone) { loudDb.failed[id] = Date.now(); loudDirty = true; }
   if (!hit || hit.gone) return send(res, 404, { error: "song not found" });
   const name = loudName(id, db, hit.st.mtimeMs), file = path.join(LOUD_CACHE, name);
   if (fs.existsSync(file)) {
@@ -3586,6 +3659,8 @@ async function loudRoute(req, res, id, url) {
     return sendRanged(req, res, file, "audio/mp4");
   }
   if (!(config.loudCacheGB ?? 2)) return send(res, 404, { error: "louder copies are off in Config" });
+  if (!ready()) return send(res, 202, { wait: 30 }, "application/json", { "retry-after": "30", "cache-control": "no-store" }); // tools still installing
+  loudDropStale(loudWaiting, loudJobs, Date.now());
   let job = loudJobs.get(name);
   if (!job) {
     const ip = req.socket.remoteAddress, starts = (loudStarts.get(ip) || []).filter((t) => Date.now() - t < 60000);
@@ -3594,9 +3669,10 @@ async function loudRoute(req, res, id, url) {
     loudStarts.set(ip, [...starts, Date.now()]);
     job = { id, db, src: hit.file, file, running: false };
     loudJobs.set(name, job);
-    loudWaiting.push(name);
-    startLoudRenders();
   }
+  job.asked = Date.now(); // asking again (polling) keeps it in line
+  if (!job.running) loudQueueMove(loudWaiting, name, pre);
+  startLoudRenders();
   // a guess: a song takes a few seconds, and two are made at a time
   const wait = job.running ? 5 : Math.min(120, 5 + Math.ceil((loudWaiting.indexOf(name) + 1) / 2) * 10);
   return send(res, 202, { wait }, "application/json", { "retry-after": String(wait), "cache-control": "no-store" });
@@ -7778,7 +7854,10 @@ http.createServer(async (req, res) => {
   if (p.startsWith("/api/radio/")) return radioRoute(req, res, p, url);
   if (p.startsWith("/api/versions")) return versionsRoute(req, res, p, get, post, url);
   if (get && p === "/api/loudness") return loudnessRoute(req, res, url);
-  if (get && p.startsWith("/api/loud/")) return loudRoute(req, res, p.slice("/api/loud/".length), url);
+  if (get && p.startsWith("/api/loud/")) return loudRoute(req, res, p.slice("/api/loud/".length), url).catch((e) => {
+    console.warn("loud:", e.message);
+    if (!res.headersSent) send(res, 500, { error: "something went wrong" }); else res.destroy();
+  });
   if (p === "/api/testlog") return testLogRoute(req, res, p, get, post, url);
   if (get && p === "/api/updates") { // (3.17) what's out, and when it opens for everyone (Sour Player shows it to admins)
     if (Date.now() - webRings.at > 30 * 60000) updateWebApp();
