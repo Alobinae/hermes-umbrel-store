@@ -5889,6 +5889,10 @@ const pickForRing = (list, early, now = Date.now()) => (early ? list[0] : list.f
 // for sourReleases: sour-apps' own are enough once one of them is open for everyone (else the old fork's are added,
 // so everyone else keeps getting the version from before the move during the admins' week)
 const someOpen = (mine) => mine.some((x) => releaseOpen(x, mine));
+// how long a looked-up list is kept: 30 minutes, or 1 when nothing in it is open for everyone yet (the old fork
+// didn't answer: asked again soon, so everyone else isn't left without a download)
+const listAt = (list) => Date.now() - (list.some((x) => releaseOpen(x, list)) ? 0 : 29 * 60 * 1000);
+const NOT_YET = "GitHub didn't answer, try again in a minute";
 const ONLINE_MS = 45000;
 const cleanColor = (v) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null);
 const cleanSongs = (list, n) => (Array.isArray(list) ? list : []).map(groupSong).filter(Boolean).slice(0, n);
@@ -7910,10 +7914,10 @@ http.createServer(async (req, res) => {
         const list = await sourReleases((rel) => /^mobile-v\d/.test(String(rel.tag_name)) && !rel.draft && (rel.assets || []).some((a) => /^Sour-Player-.*\.apk$/.test(a.name)), someOpen)
           .catch((e) => { if (!androidApk) throw e; return null; });
         const build = (rel) => Number(((rel.assets || []).find((a) => a.name.endsWith(".apk")) || {}).name?.match(/-(\d+)\.apk$/)?.[1] || 0);
-        if (list && list.length) androidApk = { at: Date.now(), list: list.sort((a, b) => build(b) - build(a) || new Date(b.published_at) - new Date(a.published_at)) };
+        if (list && list.length) androidApk = { at: listAt(list), list: list.sort((a, b) => build(b) - build(a) || new Date(b.published_at) - new Date(a.published_at)) };
       }
       const best = androidApk && pickForRing(androidApk.list, earlyAsker(req));
-      if (!best) return send(res, 404, { error: "no Android version yet" });
+      if (!best) return androidApk ? send(res, 502, { error: NOT_YET }) : send(res, 404, { error: "no Android version yet" });
       const apk = best.assets.find((a) => /^Sour-Player-.*\.apk$/.test(a.name));
       if (url.searchParams.get("info")) return send(res, 200, { version: best.tag_name.replace("mobile-v", ""), url: apk.browser_download_url });
       res.writeHead(302, { location: apk.browser_download_url, "cache-control": "no-store" });
@@ -7935,7 +7939,7 @@ http.createServer(async (req, res) => {
         // (3.18) from sour-apps, else from the old fork (both lists are 100 long: iPhone builds come less often
         // than the others, so the newest can be further down)
         const list = await sourReleases((rel) => /^ios-v\d/.test(String(rel.tag_name)) && !rel.draft && !!ipaOf(rel), someOpen);
-        if (list.length) iphoneIpa = { at: Date.now(), list: list.sort(newer), ipaOf };
+        if (list.length) iphoneIpa = { at: listAt(list), list: list.sort(newer), ipaOf };
       } catch {
         // (the last answer that worked is still good)
         if (!iphoneIpa) return send(res, 502, { error: "GitHub didn't answer, try again in a minute" });
@@ -7943,7 +7947,7 @@ http.createServer(async (req, res) => {
     }
     const early = earlyAsker(req);
     const best = iphoneIpa && pickForRing(iphoneIpa.list, early);
-    if (!best) return send(res, 404, { error: "no iPhone version yet" });
+    if (!best) return iphoneIpa ? send(res, 502, { error: NOT_YET }) : send(res, 404, { error: "no iPhone version yet" });
     const ipa = iphoneIpa.ipaOf(best);
     // (3.19) early: an admin's, while everyone else still waits (the SideStore source lists it only from the
     // Saturday on: until then it's added from this page, SideStore > My Apps > +)
@@ -7966,13 +7970,13 @@ http.createServer(async (req, res) => {
           : [name];
         const fileOf = (rel) => names.map((n) => (rel.assets || []).find((a) => a.name === n)).find(Boolean);
         const list = await sourReleases((rel) => /^v\d/.test(String(rel.tag_name)) && !rel.draft && !rel.prerelease && !!fileOf(rel), someOpen);
-        if (list.length) desktopFiles.set(name, (got = { at: Date.now(), fileOf, list: list.sort((a, b) => (verNewer(a.tag_name, b.tag_name) ? -1 : verNewer(b.tag_name, a.tag_name) ? 1 : 0)) }));
+        if (list.length) desktopFiles.set(name, (got = { at: listAt(list), fileOf, list: list.sort((a, b) => (verNewer(a.tag_name, b.tag_name) ? -1 : verNewer(b.tag_name, a.tag_name) ? 1 : 0)) }));
       } catch {
         if (!got) return send(res, 502, { error: "GitHub didn't answer, try again in a minute" });
       }
     }
     const best = got && pickForRing(got.list, earlyAsker(req));
-    if (!best) return send(res, 404, { error: `no ${name} yet` });
+    if (!best) return got ? send(res, 502, { error: NOT_YET }) : send(res, 404, { error: `no ${name} yet` });
     res.writeHead(302, { location: got.fileOf(best).browser_download_url, "cache-control": "no-store" });
     return res.end();
   }
