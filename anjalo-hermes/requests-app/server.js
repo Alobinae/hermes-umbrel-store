@@ -75,7 +75,7 @@ const DEFAULTS = {
   // Navidrome on this Umbrel: Sour Player profiles are tied to Navidrome accounts (blank = find it by itself)
   navidromeUrl: "",
   // queue
-  paused: false, ratePerMinute: 5, fastWorkers: 3, videoCacheGB: 4,
+  paused: false, ratePerMinute: 5, fastWorkers: 3, videoCacheGB: 4, loudCacheGB: 2,
   // security
   pin: "",
 };
@@ -146,6 +146,7 @@ function updateConfig(b, ok) {
   if (int(b.ratePerMinute, 1, 30) != null) next.ratePerMinute = int(b.ratePerMinute, 1, 30);
   if (int(b.fastWorkers, 0, 6) != null) next.fastWorkers = int(b.fastWorkers, 0, 6);
   if (int(b.videoCacheGB, 0, 100) != null) next.videoCacheGB = int(b.videoCacheGB, 0, 100);
+  if (int(b.loudCacheGB, 0, 100) != null) next.loudCacheGB = int(b.loudCacheGB, 0, 100);
   // the Discord bot's token (Discord developer page > your app > Bot > Reset Token)
   if (typeof b.discordToken === "string" && b.discordToken) {
     const t = secret(b.discordToken);
@@ -3356,6 +3357,249 @@ function sendRanged(req, res, file, type) {
   }
   res.writeHead(200, { ...head, "content-length": size });
   return fs.createReadStream(file).pipe(res);
+}
+// ---------- quiet songs (3.19): Sour Player 0.17 can make quiet songs louder ----------
+// A phone can't play a song louder than full volume, so Hermes Music measures how loud each song is (LUFS and
+// its peak) and, when asked, makes a louder copy with a limiter so nothing clips. Songs are named by their
+// Navidrome id. Hermes Music has no Navidrome login of its own, so it finds a song's file by asking Navidrome
+// with the caller's login (u, t, s, as for /api/versions) and remembers it. Only songs that are asked for
+// are measured, never the whole library.
+const LOUDNESS_FILE = "/data/loudness.json";
+const LOUD_CACHE = "/data/loud-cache";
+const LOUD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const LOUD_DAY = 24 * 3600 * 1000;
+// songs: id -> { lufs, peak, size, m } (size and mtime of the file measured, so a replaced file is measured
+// again), paths: id -> file under /music, failed: id -> when it couldn't be found or measured (tried once a day)
+const loudDb = (() => { const j = readJsonEarly(LOUDNESS_FILE) || {}; return { songs: j.songs || {}, paths: j.paths || {}, failed: j.failed || {} }; })();
+let loudDirty = false;
+setInterval(() => { // written at most every 30 seconds (a list of 200 songs changes it 200 times)
+  if (!loudDirty) return;
+  loudDirty = false;
+  for (const [id, at] of Object.entries(loudDb.failed)) if (Date.now() - at > LOUD_DAY) delete loudDb.failed[id];
+  const tmp = LOUDNESS_FILE + ".tmp";
+  fs.promises.writeFile(tmp, JSON.stringify(loudDb)).then(() => fs.promises.rename(tmp, LOUDNESS_FILE)).catch((e) => console.warn("loudness:", e.message));
+}, 30000);
+// copies cut off by a restart are never served: they go
+try {
+  fs.mkdirSync(LOUD_CACHE, { recursive: true });
+  for (const f of fs.readdirSync(LOUD_CACHE)) if (f.endsWith(".part")) fs.rmSync(path.join(LOUD_CACHE, f), { force: true });
+} catch {}
+// "6", "6.0" or "6.5": 1 to 15 dB in half steps, else null
+function loudDbOf(s) {
+  const t = String(s ?? "").trim();
+  if (!/^\d{1,2}(\.\d{1,3})?$/.test(t)) return null;
+  const n = Number(t);
+  return n >= 1 && n <= 15 && Number.isInteger(n * 2) ? n : null;
+}
+// a path from Navidrome, inside `root`; null when it would end up outside it ("..", NUL...)
+function musicJoin(root, rel) {
+  const r = String(rel || "");
+  if (!r || r.includes("\0")) return null;
+  const full = path.posix.resolve(root, r.replace(/^\/+/, ""));
+  return full.startsWith(root.replace(/\/+$/, "") + "/") ? full : null;
+}
+// Navidrome gives the path from its music folder, or (older versions) with that folder in front, which may be
+// named differently in its own container: also tried without the first few folders (the size has to match)
+function musicCandidates(root, p) {
+  const parts = String(p || "").split("/").filter(Boolean), out = [];
+  for (let k = 0; k < Math.min(parts.length, 4); k++) {
+    const f = musicJoin(root, parts.slice(k).join("/"));
+    if (f && !out.includes(f)) out.push(f);
+  }
+  return out;
+}
+// the cached copy's name: song, gain and the source file's mtime (a replaced song gets a new copy)
+const loudName = (id, db, mtimeMs) => `${id}~${Math.round(db * 10)}~${Math.floor(mtimeMs)}.m4a`;
+// ffmpeg for a louder copy: AAC in .m4a plays everywhere, iPhones included. The limiter keeps peaks under
+// 0.95 so turning up never clips; aformat only steps in for rates AAC can't take (hi-res files)
+const loudArgs = (src, db, out) => ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "error", "-y", "-i", src, "-map", "0:a:0", "-map_metadata", "-1",
+  "-af", `volume=${db}dB,alimiter=limit=0.95:level=false,aformat=sample_rates=48000|44100`, "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "-f", "mp4", out];
+// ffmpeg's ebur128 summary: integrated loudness and the true peak (as a fraction of full scale)
+function ebur128Of(text) {
+  const t = String(text || "");
+  const i = [...t.matchAll(/I:\s*(-?\d+(?:\.\d+)?)\s*LUFS/g)].pop(), pk = [...t.matchAll(/Peak:\s*(-?\d+(?:\.\d+)?|-inf)\s*dBFS/g)].pop();
+  const lufs = i ? Number(i[1]) : NaN;
+  if (!Number.isFinite(lufs) || lufs <= -70) return null; // silence (or nothing read)
+  const db = pk && pk[1] !== "-inf" ? Number(pk[1]) : NaN;
+  return { lufs: Math.round(lufs * 10) / 10, peak: Number.isFinite(db) ? Math.round(Math.pow(10, db / 20) * 1000) / 1000 : null };
+}
+// only the parts of a Navidrome login Navidrome needs (anything else the caller sent stays out of the address)
+function loudCredential(params) {
+  const q = new URLSearchParams(credentialOf(params)), out = new URLSearchParams();
+  for (const k of ["u", "t", "s", "p"]) if (q.get(k)) out.set(k, q.get(k).slice(0, 200));
+  return out.get("u") ? out.toString() : "";
+}
+// measuring runs below everything else when the system has nice
+const NICE = ["/usr/bin/nice", "/bin/nice"].find((f) => fs.existsSync(f));
+let musicReal = null;
+// a file that really is inside /music (a link pointing out of it doesn't count), with its stat
+function realMusicFile(file) {
+  try {
+    musicReal = musicReal || fs.realpathSync(MUSIC);
+    const real = fs.realpathSync(file);
+    if (!real.startsWith(musicReal + "/")) return null;
+    const st = fs.statSync(real);
+    return st.isFile() ? { file: real, st } : null;
+  } catch { return null; }
+}
+// where a song's file is: { file, st }, { gone: true } when Navidrome or /music don't have it, or null when
+// Hermes Music couldn't ask (no login, Navidrome away): asked again next time
+async function findLoudSong(id, credential) {
+  const known = loudDb.paths[id] && realMusicFile(loudDb.paths[id]);
+  if (known) return known;
+  if (!credential) return null;
+  const base = await navidromeBase();
+  if (!base) return null;
+  let song;
+  try {
+    const r = await fetch(`${base}/rest/getSong.view?${credential}&id=${encodeURIComponent(id)}&v=1.16.1&c=hermes&f=json`, { signal: AbortSignal.timeout(10000) });
+    const sr = ((await r.json().catch(() => null)) || {})["subsonic-response"];
+    if (!sr) return null;
+    if (sr.status !== "ok") return sr.error && sr.error.code === 70 ? { gone: true } : null; // 70: no such song (a bad login is not the song's fault)
+    song = sr.song;
+  } catch { return null; }
+  if (!song) return { gone: true };
+  const size = Number(song.size) || 0;
+  const fits = (h) => h && (!size || h.st.size === size);
+  let hit = null;
+  const cands = musicCandidates(MUSIC, song.path);
+  for (const f of size ? cands : cands.slice(0, 1)) { const h = realMusicFile(f); if (fits(h)) { hit = h; break; } }
+  if (!hit && size && song.title) { // Navidrome makes the path up unless "report real path" is on: the same title and size then
+    const t = normAny(song.title);
+    for (const [f, c] of Object.entries(libCache)) {
+      if (!c.t || normAny(c.t) !== t) continue;
+      const h = realMusicFile(f);
+      if (fits(h)) { hit = h; break; }
+    }
+  }
+  if (!hit) return { gone: true };
+  loudDb.paths[id] = hit.file;
+  loudDirty = true;
+  return hit;
+}
+// how loud a song is, when it was measured from the file as it is now
+function loudFresh(id) {
+  const s = loudDb.songs[id], f = s && loudDb.paths[id];
+  if (!f) return null;
+  try { const st = fs.statSync(f); return st.size === s.size && st.mtimeMs === s.m ? { lufs: s.lufs, peak: s.peak } : null; } catch { return null; }
+}
+// measured one at a time; what was asked last goes first (it's what someone is about to play)
+const loudQueue = new Map(); // id -> the caller's login (in memory only, to find the file)
+let loudBusy = false;
+function queueLoudness(ids, credential) {
+  const all = new Map(ids.map((id) => [id, credential || loudQueue.get(id) || ""]));
+  for (const [id, c] of loudQueue) if (!all.has(id)) all.set(id, c);
+  loudQueue.clear();
+  for (const [id, c] of [...all].slice(0, 2000)) loudQueue.set(id, c);
+  measureNext();
+}
+async function measureNext() {
+  if (loudBusy || !loudQueue.size) return;
+  const [id, credential] = loudQueue.entries().next().value;
+  loudQueue.delete(id);
+  loudBusy = true;
+  try {
+    const hit = loudFresh(id) ? null : await findLoudSong(id, credential);
+    if (hit && hit.gone) { loudDb.failed[id] = Date.now(); loudDirty = true; }
+    else if (hit) {
+      const args = ["-hide_banner", "-nostats", "-nostdin", "-i", hit.file, "-map", "0:a:0", "-af", "ebur128=framelog=quiet:peak=true", "-f", "null", "-"];
+      const r = await (NICE ? run(NICE, ["-n", "10", "ffmpeg", ...args], { timeout: 120000 }) : run("ffmpeg", args, { timeout: 120000 }));
+      const m = r.code === 0 ? ebur128Of(r.err) : null;
+      if (m) { loudDb.songs[id] = { ...m, size: hit.st.size, m: hit.st.mtimeMs }; delete loudDb.failed[id]; }
+      else { loudDb.failed[id] = Date.now(); console.warn(`loudness: couldn't measure ${path.relative(MUSIC, hit.file)}`); }
+      loudDirty = true;
+    }
+  } catch (e) { console.warn("loudness:", e.message); }
+  loudBusy = false;
+  setImmediate(measureNext);
+}
+// GET /api/loudness?ids=a,b,c -> { songs: { id: { lufs, peak } | null } } (null: not measured yet)
+function loudnessRoute(req, res, url) {
+  const ids = [...new Set(String(url.searchParams.get("ids") || "").split(",").map((x) => x.trim()).filter(Boolean))];
+  if (ids.length > 200) return send(res, 400, { error: "200 songs at a time at most" });
+  if (ids.some((id) => !LOUD_ID.test(id))) return send(res, 400, { error: "that isn't a song id" });
+  const credential = loudCredential(url.searchParams);
+  const songs = {}, ask = [];
+  for (const id of ids) {
+    songs[id] = loudFresh(id);
+    if (songs[id] || Date.now() - (loudDb.failed[id] || 0) < LOUD_DAY) continue;
+    if (credential || loudDb.paths[id]) ask.push(id); // without a login an unknown song can't be found
+  }
+  if (ask.length) queueLoudness(ask, credential);
+  return send(res, 200, { songs }, "application/json", { "cache-control": "no-store" });
+}
+// louder copies: two made at a time, the rest wait their turn
+const loudJobs = new Map(); // copy name -> { id, db, src, file, running }
+const loudWaiting = []; // copy names, in order
+const loudFailed = new Map(); // "id~db" -> { error, at }: not tried again for an hour
+const loudStarts = new Map(); // ip -> when it started copies (20 a minute, so one phone can't fill the queue)
+let loudRunning = 0;
+function trimLoudCache() {
+  const cap = (config.loudCacheGB ?? 2) * 1024 ** 3;
+  let files = [];
+  try {
+    files = fs.readdirSync(LOUD_CACHE).filter((f) => f.endsWith(".m4a"))
+      .map((f) => { const p = path.join(LOUD_CACHE, f), s = fs.statSync(p); return { p, size: s.size, used: s.mtimeMs }; });
+  } catch { return; }
+  let total = files.reduce((n, f) => n + f.size, 0);
+  for (const f of files.sort((a, b) => a.used - b.used)) { if (total <= cap) break; fs.rmSync(f.p, { force: true }); total -= f.size; }
+}
+async function renderLoud(job) { // null when the copy is ready, else what went wrong
+  const part = job.file + ".part"; // renamed only when complete, so half a file is never served
+  const r = await run("ffmpeg", loudArgs(job.src, job.db, part), { timeout: 10 * 60000 });
+  let ok = false;
+  try { ok = r.code === 0 && fs.statSync(part).size > 1000; } catch {}
+  if (!ok) {
+    fs.rmSync(part, { force: true });
+    return "couldn't make a louder copy" + (r.code === null ? " (took too long)" : ": " + (String(r.err).trim().split("\n").pop() || "ffmpeg failed").slice(0, 150));
+  }
+  fs.renameSync(part, job.file);
+  return null;
+}
+function startLoudRenders() {
+  while (loudRunning < 2 && loudWaiting.length) {
+    const name = loudWaiting.shift(), job = loudJobs.get(name);
+    if (!job) continue;
+    loudRunning++;
+    job.running = true;
+    renderLoud(job).catch((e) => e.message || "failed").then((error) => {
+      loudRunning--;
+      loudJobs.delete(name);
+      if (error) { loudFailed.set(`${job.id}~${job.db}`, { error, at: Date.now() }); console.warn(`loud copy ${job.id} +${job.db} dB: ${error}`); }
+      else trimLoudCache();
+      startLoudRenders();
+    });
+  }
+}
+// GET /api/loud/<id>?db=6 -> the louder copy (with seeking), or 202 { wait } while it's being made
+async function loudRoute(req, res, id, url) {
+  const db = loudDbOf(url.searchParams.get("db"));
+  if (!LOUD_ID.test(id) || db === null) return send(res, 400, { error: "needs a song id and db from 1 to 15 (in half steps)" });
+  const failed = loudFailed.get(`${id}~${db}`);
+  if (failed && Date.now() - failed.at < 3600000) return send(res, 404, { error: failed.error });
+  const hit = await findLoudSong(id, loudCredential(url.searchParams));
+  if (!hit || hit.gone) return send(res, 404, { error: "song not found" });
+  const name = loudName(id, db, hit.st.mtimeMs), file = path.join(LOUD_CACHE, name);
+  if (fs.existsSync(file)) {
+    const now = new Date();
+    fs.utimes(file, now, now, () => {}); // last used, for trimming the oldest first
+    return sendRanged(req, res, file, "audio/mp4");
+  }
+  if (!(config.loudCacheGB ?? 2)) return send(res, 404, { error: "louder copies are off in Config" });
+  let job = loudJobs.get(name);
+  if (!job) {
+    const ip = req.socket.remoteAddress, starts = (loudStarts.get(ip) || []).filter((t) => Date.now() - t < 60000);
+    if (starts.length >= 20 || loudWaiting.length >= 100) return send(res, 429, { error: "too many at once, try again in a minute" });
+    if (loudStarts.size > 500) loudStarts.clear();
+    loudStarts.set(ip, [...starts, Date.now()]);
+    job = { id, db, src: hit.file, file, running: false };
+    loudJobs.set(name, job);
+    loudWaiting.push(name);
+    startLoudRenders();
+  }
+  // a guess: a song takes a few seconds, and two are made at a time
+  const wait = job.running ? 5 : Math.min(120, 5 + Math.ceil((loudWaiting.indexOf(name) + 1) / 2) * 10);
+  return send(res, 202, { wait }, "application/json", { "retry-after": String(wait), "cache-control": "no-store" });
 }
 // ---------- music videos (/video): matched here, streamed by the custom Feishin from YouTube ----------
 // Nothing is downloaded. Hermes Music only remembers which YouTube video belongs to which song in the library.
@@ -7519,6 +7763,7 @@ http.createServer(async (req, res) => {
   if (p.startsWith("/api/group/") || p.startsWith("/api/videos") || p.startsWith("/api/lyrics") || p.startsWith("/api/requests") || p.startsWith("/api/library") || p.startsWith("/api/duplicates") || isSour
     || ["/api/status", "/api/now", "/api/bump", "/api/storage", "/api/song-dna", "/api/announcement", "/api/liner-notes"].includes(p) || p.startsWith("/api/admin/")
     || p.startsWith("/api/discord-bot/") || p.startsWith("/api/podcasts/") || p.startsWith("/api/radio/") || p.startsWith("/api/versions")
+    || p === "/api/loudness" || p.startsWith("/api/loud/") // (3.19) quiet songs: open like /api/versions
     || p === "/api/testlog" || p === "/api/updates") { // used by Sour Player (the custom Feishin)
     res.setHeader("access-control-allow-origin", "*");
     if (req.method === "OPTIONS") {
@@ -7532,6 +7777,8 @@ http.createServer(async (req, res) => {
   if (p.startsWith("/api/podcasts/")) return podcastRoute(req, res, p, url);
   if (p.startsWith("/api/radio/")) return radioRoute(req, res, p, url);
   if (p.startsWith("/api/versions")) return versionsRoute(req, res, p, get, post, url);
+  if (get && p === "/api/loudness") return loudnessRoute(req, res, url);
+  if (get && p.startsWith("/api/loud/")) return loudRoute(req, res, p.slice("/api/loud/".length), url);
   if (p === "/api/testlog") return testLogRoute(req, res, p, get, post, url);
   if (get && p === "/api/updates") { // (3.17) what's out, and when it opens for everyone (Sour Player shows it to admins)
     if (Date.now() - webRings.at > 30 * 60000) updateWebApp();
