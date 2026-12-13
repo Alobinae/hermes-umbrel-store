@@ -5684,7 +5684,16 @@ function opensForEveryone(publishedAt, tz = groupTz()) {
 const NO_WAIT = /<!--\s*no-wait\s*-->/i;
 const lineOf = (v) => verParts(v).slice(0, 2).join(".");
 const lineNewer = (a, b) => verNewer(lineOf(a), lineOf(b));
-const ownOpensAt = (rel) => (NO_WAIT.test(String(rel.body || "")) ? 0 : opensForEveryone(rel.published_at));
+// (3.19) <!-- opens: 2026-12-21 --> in the notes: that day (from its start, where the admins are) instead of the
+// Saturday, never sooner than the release itself
+const OPENS_ON = /<!--\s*opens:\s*(\d{4})-(\d{2})-(\d{2})\s*-->/i;
+function opensOn(rel, tz = groupTz()) {
+  const m = OPENS_ON.exec(String(rel.body || ""));
+  if (!m) return null;
+  const at = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + tz * 60000;
+  return Number.isFinite(at) ? Math.max(at, new Date(rel.published_at).getTime() || 0) : null;
+}
+const ownOpensAt = (rel) => (NO_WAIT.test(String(rel.body || "")) ? 0 : opensOn(rel) ?? opensForEveryone(rel.published_at));
 function releaseOpensAt(rel, list = []) {
   if (!lineNewer(rel.tag_name, FIRST_STAGED)) return 0;
   const line = lineOf(rel.tag_name);
