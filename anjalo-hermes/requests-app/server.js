@@ -15,10 +15,14 @@ const PORT = 3000;
 try {
   const KEEP = "/data/backup-pre-3.18";
   if (!fs.existsSync(KEEP) && fs.existsSync("/data/profiles.json")) {
-    fs.mkdirSync(KEEP, { recursive: true });
+    // (made under another name and renamed when complete: a copy that broke off is made again next start)
+    const making = KEEP + ".making";
+    fs.rmSync(making, { recursive: true, force: true });
+    fs.mkdirSync(making, { recursive: true });
     for (const f of ["profiles.json", "social.json", "versions.json", "version-plays.json", "version-favs.json"]) {
-      if (fs.existsSync("/data/" + f)) fs.copyFileSync("/data/" + f, KEEP + "/" + f);
+      if (fs.existsSync("/data/" + f)) fs.copyFileSync("/data/" + f, making + "/" + f);
     }
+    fs.renameSync(making, KEEP);
   }
 } catch (e) { console.warn("backup before 3.18:", e.message); }
 const DB = "/data/requests.json";
