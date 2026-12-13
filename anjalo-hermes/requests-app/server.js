@@ -3363,7 +3363,9 @@ function sendRanged(req, res, file, type) {
   let size;
   try { size = fs.statSync(file).size; } catch { return send(res, 404, { error: "not found" }, "application/json", { "access-control-allow-origin": "*" }); }
   const head = { "content-type": type, "accept-ranges": "bytes", "access-control-allow-origin": "*", "cache-control": "private, max-age=86400" };
-  const stream = (opts) => { const s = fs.createReadStream(file, opts); s.on("error", () => res.destroy()); return s.pipe(res); };
+  // (the file is closed when the listener goes away mid-file, too: a player that skips or a check that
+  // only wanted the answer's status)
+  const stream = (opts) => { const s = fs.createReadStream(file, opts); s.on("error", () => res.destroy()); res.on("close", () => s.destroy()); return s.pipe(res); };
   const r = rangeOf(req.headers.range, size);
   if (r === null) { res.writeHead(416, { "access-control-allow-origin": "*", "content-range": `bytes */${size}` }); return res.end(); }
   if (r) {
@@ -3384,13 +3386,14 @@ const LOUD_CACHE = "/data/loud-cache";
 const LOUD_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const LOUD_DAY = 24 * 3600 * 1000;
 // songs: id -> { lufs, peak, size, m } (size and mtime of the file measured, so a replaced file is measured
-// again), paths: id -> file under /music, failed: id -> when it couldn't be found or measured (tried once a day)
-const loudDb = (() => { const j = readJsonEarly(LOUDNESS_FILE) || {}; return { songs: j.songs || {}, paths: j.paths || {}, failed: j.failed || {} }; })();
+// again), paths: id -> file under /music, failed: id -> when it couldn't be found (tried once a day),
+// unmeasured: id -> when it was found but couldn't be measured (a louder copy for Boost still works)
+const loudDb = (() => { const j = readJsonEarly(LOUDNESS_FILE) || {}; return { songs: j.songs || {}, paths: j.paths || {}, failed: j.failed || {}, unmeasured: j.unmeasured || {} }; })();
 let loudDirty = false;
 setInterval(() => { // written at most every 30 seconds (a list of 200 songs changes it 200 times)
   if (!loudDirty) return;
   loudDirty = false;
-  for (const [id, at] of Object.entries(loudDb.failed)) if (Date.now() - at > LOUD_DAY) delete loudDb.failed[id];
+  for (const list of [loudDb.failed, loudDb.unmeasured]) for (const [id, at] of Object.entries(list)) if (Date.now() - at > LOUD_DAY) delete list[id];
   const tmp = LOUDNESS_FILE + ".tmp";
   fs.promises.writeFile(tmp, JSON.stringify(loudDb)).then(() => fs.promises.rename(tmp, LOUDNESS_FILE)).catch((e) => console.warn("loudness:", e.message));
 }, 30000);
@@ -3475,6 +3478,8 @@ function libBySize(size) {
   }
   return sizes.get(size) || [];
 }
+// whether the library index knows file sizes yet (the first scan after 3.19 adds them)
+const libHasSizes = () => { libBySize(0); return sizes.size > 0; };
 // ffmpeg couldn't start (still installing): try again later, it's not the song's fault
 const loudLater = (r) => r.code === -1 || r.code === 127 || /ENOENT/.test(r.err || "");
 let loudRetry = null;
@@ -3515,7 +3520,13 @@ async function findLoudSong(id, credential) {
     if (Date.now() - musicWarned > 3600000) { musicWarned = Date.now(); console.warn(`quiet songs: can't find songs, ${MUSIC} is missing or empty (is the music folder mounted?)`); }
     return null;
   }
-  if (!hit) return { gone: true };
+  // not found on disk: only "gone" once a library scan has finished since Navidrome got the song. A newer song
+  // (or the first scan after this update, which adds the sizes) is simply asked again later
+  if (!hit) {
+    const added = Date.parse(song.created || "") || 0;
+    if (library.scanning || !library.lastScan || !added || added > library.lastScan - 60000 || !libHasSizes()) return null;
+    return { gone: true };
+  }
   loudDb.paths[id] = hit.file;
   loudDirty = true;
   return hit;
@@ -3550,9 +3561,9 @@ async function measureNext() {
       const args = ["-hide_banner", "-nostats", "-nostdin", "-i", hit.file, "-map", "0:a:0", "-af", "ebur128=framelog=quiet:peak=true", "-f", "null", "-"];
       const r = await (NICE ? run(NICE, ["-n", "10", "ffmpeg", ...args], { timeout: 120000 }) : run("ffmpeg", args, { timeout: 120000 }));
       const m = r.code === 0 ? ebur128Of(r.err) : null;
-      if (m) { loudDb.songs[id] = { ...m, size: hit.st.size, m: hit.st.mtimeMs }; delete loudDb.failed[id]; loudDirty = true; }
+      if (m) { loudDb.songs[id] = { ...m, size: hit.st.size, m: hit.st.mtimeMs }; delete loudDb.failed[id]; delete loudDb.unmeasured[id]; loudDirty = true; }
       else if (loudLater(r)) { later = true; if (!loudQueue.has(id)) loudQueue.set(id, credential); }
-      else { loudDb.failed[id] = Date.now(); loudDirty = true; console.warn(`loudness: couldn't measure ${path.relative(MUSIC, hit.file)}`); }
+      else { loudDb.unmeasured[id] = Date.now(); loudDirty = true; console.warn(`loudness: couldn't measure ${path.relative(MUSIC, hit.file)}`); }
     }
   } catch (e) { console.warn("loudness:", e.message); }
   loudBusy = false;
@@ -3570,7 +3581,7 @@ function loudnessRoute(req, res, url) {
     songs[id] = null;
     if (!LOUD_ID.test(id)) continue; // a bad id is just unknown, the rest still get answers
     songs[id] = loudFresh(id);
-    if (songs[id] || !music || Date.now() - (loudDb.failed[id] || 0) < LOUD_DAY) continue;
+    if (songs[id] || !music || Date.now() - Math.max(loudDb.failed[id] || 0, loudDb.unmeasured[id] || 0) < LOUD_DAY) continue;
     if (credential || loudDb.paths[id]) ask.push(id); // without a login an unknown song can't be found
   }
   if (ask.length) queueLoudness(ask, credential);
@@ -8041,6 +8052,8 @@ tick();setInterval(tick,5000)</script>`, "text/html; charset=utf-8");
       canTranslate: !!config.claudeToken, // Sour Player's Translate button (the token itself never leaves)
       // 3.18: who this Hermes Music is and where friends reach it (Sour Player 0.17 finds it at home and away)
       id: HERMES_ID, addresses: hermesAddresses(), navidromePort: navidromePort(),
+      // 3.19: which Hermes this is (Sour Player 0.17 turns on what needs a newer one, such as quiet songs)
+      version: process.env.HM_VERSION || null,
     });
   }
 
